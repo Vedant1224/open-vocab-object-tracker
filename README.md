@@ -10,7 +10,7 @@ Verified on an Apple Silicon Mac with Python 3.13.1, Ultralytics 8.4.166, PyTorc
 cd open-vocab-object-tracker
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[test]'
+python -m pip install '.[test]'
 ```
 
 The first text prompt downloads the official `yoloe-26n-seg.pt` checkpoint and a roughly 242 MB text encoder. Ultralytics also installs its CLIP tokenizer from GitHub on first use. Run the first prompt while online; later runs can use cached resources. The model and encoder are ignored by Git. The webcam helper may need camera permission in macOS Settings.
