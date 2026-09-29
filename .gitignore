@@ -1,0 +1,13 @@
+.venv/
+.DS_Store
+*.egg-info/
+__pycache__/
+.pytest_cache/
+.ultralytics/
+*.py[cod]
+*.pt
+*.ts
+data/input/*
+data/output/*
+!data/input/.gitkeep
+!data/output/.gitkeep
