@@ -1,5 +1,8 @@
 import json
 
+import cv2
+import numpy as np
+
 import object_tracker.tracker as tracker
 
 from object_tracker.results import add_observation, save_json
@@ -16,6 +19,19 @@ def test_target_selection():
     assert select_target([], None, None) is None
     assert select_target([low, high], None, (1, 1, 9, 9)) is low
     assert select_target([high], None, (1, 1, 9, 9)) is None
+
+
+def test_short_gap_id_recovery_is_conservative():
+    previous = (10, 10, 30, 30)
+    shifted = Detection((12, 10, 32, 30), 0.6, 9)
+    distant = Detection((50, 50, 70, 70), 0.9, 10)
+    assert select_target([shifted, distant], 3, previous, missed_frames=1) is shifted
+    assert select_target([shifted], 3, previous, missed_frames=3) is None
+    assert select_target([distant], 3, previous, missed_frames=0) is None
+    near_tie = Detection((11, 11, 31, 31), 0.8, 11)
+    assert select_target([shifted, near_tie], 3, previous, missed_frames=1) is None
+    original_id = Detection((60, 60, 80, 80), 0.4, 3)
+    assert select_target([shifted, original_id], 3, previous, missed_frames=10) is original_id
 
 
 def test_last_seen_and_empty_json(tmp_path):
@@ -59,3 +75,25 @@ def test_mps_failure_restarts_on_cpu(tmp_path, monkeypatch):
     assert devices == ["mps", "cpu"]
     assert result.device == "cpu"
     assert json.loads(paths["json"].read_text())["device"] == "cpu"
+
+
+def test_pipeline_rebinds_only_to_observed_short_gap_detection(tmp_path, monkeypatch):
+    video = tmp_path / "clip.mp4"
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), 5, (64, 64))
+    assert writer.isOpened()
+    for _ in range(3):
+        writer.write(np.zeros((64, 64, 3), dtype=np.uint8))
+    writer.release()
+    observations = iter([
+        [Detection((10, 10, 30, 30), .8, 1)],
+        [],
+        [Detection((11, 10, 31, 30), .7, 2)],
+    ])
+    monkeypatch.setattr(tracker, "load_model", lambda *args: object())
+    monkeypatch.setattr(tracker, "track_frame", lambda *args: next(observations))
+    monkeypatch.setattr(tracker, "choose_device", lambda requested: "cpu")
+    result, paths = tracker.run_tracking(video, "bottle", output_dir=tmp_path / "out")
+    assert [o.frame_index for o in result.observations] == [0, 2]
+    assert [o.track_id for o in result.observations] == [1, 2]
+    assert result.id_reassignments == 1
+    assert json.loads(paths["json"].read_text())["id_reassignments"] == 1

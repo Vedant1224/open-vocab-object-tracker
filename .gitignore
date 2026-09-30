@@ -1,6 +1,7 @@
 .venv/
 .DS_Store
 *.egg-info/
+build/
 __pycache__/
 .pytest_cache/
 .ultralytics/

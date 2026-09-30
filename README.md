@@ -34,7 +34,7 @@ data/output/black_bottle_last_seen.jpg
 data/output/black_bottle_tracking.json
 ```
 
-If there are no observations, it writes the annotated video and JSON, reports that the exact query found nothing, and does not create a misleading last-seen image. JSON contains valid observations only; gaps are not filled with invented positions. The first detection with highest confidence selects the target. Once a track ID is available, only that ID is followed. If no ID is available, the next detection must overlap the previous box (highest IoU). A loss longer than two frames splits the drawn trajectory.
+If there are no observations, it writes the annotated video and JSON, reports that the exact query found nothing, and does not create a misleading last-seen image. JSON contains valid observations only; gaps are not filled with invented positions. The first detection with highest confidence selects the target. Once a track ID is available, that ID takes priority. If it disappears, the pipeline accepts a detected object with at least 0.5 IoU to the last box within two missed frames, provided no competing detection has a nearly equal overlap. It records ID reassignments in JSON. This is conservative short-gap association, not appearance re-identification. A loss longer than two frames splits the drawn trajectory.
 
 ## UI
 

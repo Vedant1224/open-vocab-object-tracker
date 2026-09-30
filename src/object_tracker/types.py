@@ -33,6 +33,7 @@ class TrackingResult:
     last_seen_timestamp: float | None = None
     runtime_seconds: float = 0.0
     device: str = "cpu"
+    id_reassignments: int = 0
 
     @property
     def frames_observed(self) -> int:

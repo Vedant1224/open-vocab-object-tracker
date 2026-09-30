@@ -17,15 +17,25 @@ log = logging.getLogger(__name__)
 
 
 def select_target(detections: list[Detection], target_id: int | None,
-                  previous_box: tuple[float, float, float, float] | None) -> Detection | None:
+                  previous_box: tuple[float, float, float, float] | None,
+                  missed_frames: int = 0) -> Detection | None:
     if not detections:
         return None
     if target_id is not None:
-        return next((d for d in detections if d.track_id == target_id), None)
+        exact = next((d for d in detections if d.track_id == target_id), None)
+        if exact is not None:
+            return exact
     if previous_box is None:
-        return max(detections, key=lambda d: d.confidence)
-    candidate = max(detections, key=lambda d: iou(d.bbox_xyxy, previous_box))
-    return candidate if iou(candidate.bbox_xyxy, previous_box) > 0 else None
+        return max(detections, key=lambda d: d.confidence) if target_id is None else None
+    # This is local association over a short gap, not appearance re-identification.
+    if missed_frames > 2:
+        return None
+    ranked = sorted(((iou(d.bbox_xyxy, previous_box), d) for d in detections),
+                    key=lambda item: item[0], reverse=True)
+    best_score, best = ranked[0]
+    if best_score < 0.5 or (len(ranked) > 1 and best_score - ranked[1][0] < 0.1):
+        return None
+    return best
 
 
 def output_paths(video: Path, query: str, output_dir: Path) -> dict[str, Path]:
@@ -56,9 +66,13 @@ def _run_once(video: Path, query: str, output_dir: Path, checkpoint: str,
             if not ok:
                 break
             detections = track_frame(model, frame, device, confidence)
-            target = select_target(detections, target_id, previous_box)
+            missed_frames = (result.total_frames - result.observations[-1].frame_index - 1
+                             if result.observations else 0)
+            target = select_target(detections, target_id, previous_box, missed_frames)
             if target is not None:
-                if target_id is None and target.track_id is not None:
+                if target.track_id is not None and target.track_id != target_id:
+                    if target_id is not None:
+                        result.id_reassignments += 1
                     target_id = target.track_id
                 previous_box = target.bbox_xyxy
                 centroid = mask_centroid(target.mask) or bbox_centroid(target.bbox_xyxy)
