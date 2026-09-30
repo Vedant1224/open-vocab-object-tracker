@@ -36,6 +36,19 @@ data/output/black_bottle_tracking.json
 
 If there are no observations, it writes the annotated video and JSON, reports that the exact query found nothing, and does not create a misleading last-seen image. JSON contains valid observations only; gaps are not filled with invented positions. The first detection with highest confidence selects the target. Once a track ID is available, that ID takes priority. If it disappears, the pipeline accepts a detected object with at least 0.5 IoU to the last box within two missed frames, provided no competing detection has a nearly equal overlap. It records ID reassignments in JSON. This is conservative short-gap association, not appearance re-identification. A loss longer than two frames splits the drawn trajectory.
 
+## Compare prompts
+
+Run exact queries on the same input and save a CSV and JSON summary of coverage, mean confidence, longest missing run, last-seen time, and ID reassignments:
+
+```bash
+python scripts/evaluate_prompts.py --video data/input/black_bottle.mp4 \
+  --queries "black bottle" bottle
+```
+
+Each query also gets its own annotated video, last-seen image when detected, and tracking JSON. The comparison reports what the model returned; it does not replace one query with another or claim ground-truth accuracy.
+
+On the local 12-frame still-photo smoke clip, both prompts covered 12/12 frames. Mean confidence was 0.780 for `black bottle` and 0.899 for `bottle`. These numbers are a pipeline baseline, not evidence about real-video accuracy.
+
 ## UI
 
 ```bash
