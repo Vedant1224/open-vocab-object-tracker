@@ -10,7 +10,7 @@ def observation(frame: int, confidence: float) -> ObjectObservation:
 
 
 def test_summary_counts_gaps_and_missing_detections():
-    result = TrackingResult("black bottle", "clip.mp4", 5, total_frames=8)
+    result = TrackingResult("construction worker", "clip.mp4", 5, total_frames=8)
     result.observations = [observation(1, .8), observation(2, .6), observation(6, .7)]
     result.last_seen_frame = 6
     result.last_seen_timestamp = 1.2
@@ -19,16 +19,16 @@ def test_summary_counts_gaps_and_missing_detections():
     assert row["coverage_percent"] == 37.5
     assert row["mean_confidence"] == .7
     assert row["track_ids"] == [1]
-    empty = TrackingResult("bottle", "clip.mp4", 5, total_frames=8)
+    empty = TrackingResult("person", "clip.mp4", 5, total_frames=8)
     assert summarize(empty)["longest_missing_run"] == 8
     assert summarize(empty)["mean_confidence"] is None
 
 
 def test_comparison_writes_csv_and_json(tmp_path):
-    row = summarize(TrackingResult("bottle", "clip.mp4", 5, total_frames=2))
+    row = summarize(TrackingResult("person", "clip.mp4", 5, total_frames=2))
     csv_path = tmp_path / "comparison.csv"
     json_path = tmp_path / "comparison.json"
     save_comparison([row], csv_path, json_path, "clip.mp4", "model.pt", .25)
     with csv_path.open(newline="") as handle:
-        assert list(csv.DictReader(handle))[0]["query"] == "bottle"
+        assert list(csv.DictReader(handle))[0]["query"] == "person"
     assert json.loads(json_path.read_text())["queries"][0]["observed_frames"] == 0

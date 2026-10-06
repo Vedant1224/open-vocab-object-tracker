@@ -34,6 +34,7 @@ class TrackingResult:
     runtime_seconds: float = 0.0
     device: str = "cpu"
     id_reassignments: int = 0
+    model_checkpoint: str = ""
 
     @property
     def frames_observed(self) -> int:

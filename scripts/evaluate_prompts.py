@@ -5,16 +5,17 @@ from pathlib import Path
 
 from object_tracker import run_tracking
 from object_tracker.evaluation import save_comparison, summarize
+from object_tracker.models import DEFAULT_MODEL
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Compare YOLOE prompts on one local video")
     parser.add_argument("--video", required=True)
     parser.add_argument("--queries", nargs="+", required=True,
-                        help='Quote each prompt, e.g. --queries "black bottle" bottle')
+                        help='Quote each prompt, e.g. --queries "construction worker" person')
     parser.add_argument("--confidence", type=float, default=0.25)
     parser.add_argument("--device", choices=["auto", "mps", "cpu"], default="auto")
-    parser.add_argument("--model", default="yoloe-26n-seg.pt")
+    parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--output-dir", default="data/output")
     args = parser.parse_args()
     if len(set(args.queries)) != len(args.queries):

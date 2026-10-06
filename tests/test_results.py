@@ -6,6 +6,7 @@ import numpy as np
 import object_tracker.tracker as tracker
 
 from object_tracker.results import add_observation, save_json
+from object_tracker.models import DEFAULT_MODEL, MODEL_OPTIONS
 from object_tracker.tracker import output_paths, select_target
 from object_tracker.types import Detection, ObjectObservation, TrackingResult
 
@@ -35,7 +36,7 @@ def test_short_gap_id_recovery_is_conservative():
 
 
 def test_last_seen_and_empty_json(tmp_path):
-    result = TrackingResult("black bottle", "test.mp4", 30)
+    result = TrackingResult("person", "test.mp4", 30)
     path = tmp_path / "tracking.json"
     save_json(result, path)
     assert json.loads(path.read_text())["last_seen_frame"] is None
@@ -52,8 +53,8 @@ def test_last_seen_and_empty_json(tmp_path):
 
 
 def test_output_names(tmp_path):
-    paths = output_paths(tmp_path / "black_bottle.mp4", "black bottle", tmp_path)
-    assert paths["video"].name == "black_bottle_annotated.mp4"
+    paths = output_paths(tmp_path / "worksite.mp4", "person", tmp_path)
+    assert paths["video"].name == "worksite_person_annotated.mp4"
 
 
 def test_mps_failure_restarts_on_cpu(tmp_path, monkeypatch):
@@ -66,15 +67,33 @@ def test_mps_failure_restarts_on_cpu(tmp_path, monkeypatch):
         devices.append(device)
         if device == "mps":
             raise RuntimeError("MPS operation unsupported")
-        return TrackingResult("bottle", str(source), 30, device="cpu"), {
+        return TrackingResult("person", str(source), 30, device="cpu"), {
             "json": tmp_path / "result.json"}
 
     monkeypatch.setattr(tracker, "choose_device", lambda requested: "mps")
     monkeypatch.setattr(tracker, "_run_once", fake_run)
-    result, paths = tracker.run_tracking(source, "bottle")
+    result, paths = tracker.run_tracking(source, "person")
     assert devices == ["mps", "cpu"]
     assert result.device == "cpu"
     assert json.loads(paths["json"].read_text())["device"] == "cpu"
+
+
+def test_default_model_is_selectable_and_used(tmp_path, monkeypatch):
+    source = tmp_path / "sample.mp4"
+    source.touch()
+    checkpoints = []
+
+    def fake_run(video, query, output_dir, checkpoint, confidence, device, show):
+        checkpoints.append(checkpoint)
+        return TrackingResult(query, str(video), 30, device=device), {
+            "json": tmp_path / "result.json"}
+
+    monkeypatch.setattr(tracker, "choose_device", lambda requested: "cpu")
+    monkeypatch.setattr(tracker, "_run_once", fake_run)
+    tracker.run_tracking(source, "person")
+    tracker.run_tracking(source, "person", checkpoint="yoloe-26m-seg.pt")
+    assert DEFAULT_MODEL in MODEL_OPTIONS
+    assert checkpoints == [DEFAULT_MODEL, "yoloe-26m-seg.pt"]
 
 
 def test_pipeline_rebinds_only_to_observed_short_gap_detection(tmp_path, monkeypatch):
@@ -92,8 +111,9 @@ def test_pipeline_rebinds_only_to_observed_short_gap_detection(tmp_path, monkeyp
     monkeypatch.setattr(tracker, "load_model", lambda *args: object())
     monkeypatch.setattr(tracker, "track_frame", lambda *args: next(observations))
     monkeypatch.setattr(tracker, "choose_device", lambda requested: "cpu")
-    result, paths = tracker.run_tracking(video, "bottle", output_dir=tmp_path / "out")
+    result, paths = tracker.run_tracking(video, "person", output_dir=tmp_path / "out")
     assert [o.frame_index for o in result.observations] == [0, 2]
     assert [o.track_id for o in result.observations] == [1, 2]
     assert result.id_reassignments == 1
     assert json.loads(paths["json"].read_text())["id_reassignments"] == 1
+    assert json.loads(paths["json"].read_text())["model_checkpoint"] == DEFAULT_MODEL

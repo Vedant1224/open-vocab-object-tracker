@@ -7,6 +7,7 @@ import cv2
 
 from .device import choose_device, is_mps_failure
 from .model import load_model, track_frame
+from .models import DEFAULT_MODEL
 from .results import add_observation, save_json
 from .trajectory import bbox_centroid, iou, mask_centroid
 from .types import Detection, ObjectObservation, TrackingResult
@@ -57,7 +58,8 @@ def _run_once(video: Path, query: str, output_dir: Path, checkpoint: str,
     width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
     writer = make_writer(paths["video"], fps, (width, height))
-    result = TrackingResult(query=query, source_video=str(video.resolve()), fps=fps, device=device)
+    result = TrackingResult(query=query, source_video=str(video.resolve()), fps=fps,
+                            device=device, model_checkpoint=checkpoint)
     target_id = None
     previous_box = None
     try:
@@ -102,11 +104,13 @@ def _run_once(video: Path, query: str, output_dir: Path, checkpoint: str,
 
 
 def run_tracking(video: str | Path, query: str, output_dir: str | Path = "data/output",
-                 checkpoint: str = "yoloe-26n-seg.pt", confidence: float = 0.25,
+                 checkpoint: str = DEFAULT_MODEL, confidence: float = 0.25,
                  device: str = "auto", show: bool = False) -> tuple[TrackingResult, dict[str, Path]]:
     query = query.strip()
     if not query:
         raise ValueError("Query cannot be empty")
+    if checkpoint.endswith("-pf.pt"):
+        raise ValueError("Prompt-free YOLOE weights do not support text queries; choose a -seg.pt model")
     if not 0 < confidence < 1:
         raise ValueError("Confidence must be between 0 and 1")
     if not Path(video).is_file():

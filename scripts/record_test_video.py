@@ -9,7 +9,7 @@ import cv2
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--output", default="data/input/black_bottle.mp4")
+    parser.add_argument("--output", default="data/input/webcam_sample.mp4")
     parser.add_argument("--seconds", type=float, default=15)
     args = parser.parse_args()
     target = Path(args.output)
