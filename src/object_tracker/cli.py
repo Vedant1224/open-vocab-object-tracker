@@ -17,13 +17,21 @@ def main() -> None:
                              f"Built-in options: {', '.join(MODEL_OPTIONS)} (default: {DEFAULT_MODEL})")
     parser.add_argument("--output-dir", default="data/output")
     parser.add_argument("--show", action="store_true")
+    parser.add_argument("--max-fps", type=float, default=30.0,
+                        help="Cap output video FPS and downsample higher framerates (default: 30.0)")
+    parser.add_argument("--max-res", type=int, default=720,
+                        help="Cap max frame height in pixels, preserving aspect ratio (default: 720)")
+    parser.add_argument("--detect-interval", type=int, default=3,
+                        help="Run YOLOE segmentation every N frames; intermediate frames use Kalman tracking (default: 3)")
 
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
     try:
         result, paths = run_tracking(args.video, args.query, args.output_dir,
-                                     args.model, args.confidence, args.device, args.show)
+                                     args.model, args.confidence, args.device, args.show,
+                                     max_fps=args.max_fps, max_res=args.max_res,
+                                     detect_interval=args.detect_interval)
     except (ValueError, FileNotFoundError, RuntimeError, ConnectionError) as exc:
         parser.exit(1, f"Error: {exc}\n")
 

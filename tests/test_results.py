@@ -64,7 +64,7 @@ def test_mps_failure_restarts_on_cpu(tmp_path, monkeypatch):
     devices = []
 
     def fake_run(*args):
-        device = args[-2]
+        device = args[5]
         devices.append(device)
         if device == "mps":
             raise RuntimeError("MPS operation unsupported")
@@ -84,7 +84,7 @@ def test_default_model_is_selectable_and_used(tmp_path, monkeypatch):
     source.touch()
     checkpoints = []
 
-    def fake_run(video, query, output_dir, checkpoint, confidence, device, show):
+    def fake_run(video, query, output_dir, checkpoint, confidence, device, show, *args):
         checkpoints.append(checkpoint)
         return TrackingResult(query, str(video), 30, device=device), {
             "json": tmp_path / "result.json"}
@@ -133,3 +133,85 @@ def test_package_main_invokes_cli(monkeypatch):
     monkeypatch.setattr(pkg_main, "main", fake_main)
     pkg_main.main()
     assert called
+
+
+def test_kalman_box_tracker_motion():
+    from object_tracker.tracker import KalmanBoxTracker
+
+    tracker = KalmanBoxTracker((10.0, 10.0, 30.0, 30.0))
+    # Predict with small dt: box should be nearly identical initially
+    box1 = tracker.predict(dt=0.033)
+    assert abs(box1[0] - 10.0) < 1.0 and abs(box1[2] - 30.0) < 1.0
+
+    # Measurement update with motion (shifted right by 10 px in 0.1s -> velocity ~ 100 px/s)
+    tracker.update((20.0, 10.0, 40.0, 30.0))
+    # Next prediction should project continuing rightward motion
+    box2 = tracker.predict(dt=0.1)
+    assert box2[0] > 15.0
+
+
+def test_warp_mask():
+    from object_tracker.tracker import warp_mask
+
+    # Create 100x100 frame with 20x20 mask at (10, 10, 30, 30)
+    mask = np.zeros((100, 100), dtype=bool)
+    mask[10:30, 10:30] = True
+
+    # Warp to destination (20, 20, 40, 40)
+    warped = warp_mask(mask, (10, 10, 30, 30), (20, 20, 40, 40), (100, 100))
+    assert warped is not None
+    assert warped.shape == (100, 100)
+    assert warped[25, 25]  # Point inside new box is True
+    assert not warped[5, 5]  # Outside is False
+
+    # Empty mask returns None
+    assert warp_mask(None, (0, 0, 10, 10), (10, 10, 20, 20), (100, 100)) is None
+
+
+def test_pipeline_detect_interval_and_kalman(tmp_path, monkeypatch):
+    video = tmp_path / "clip.mp4"
+    fourcc = getattr(cv2, "VideoWriter_fourcc", None) or getattr(cv2.VideoWriter, "fourcc", None)
+    writer = cv2.VideoWriter(str(video), fourcc(*"mp4v") if fourcc else 0, 10, (64, 64))
+    assert writer.isOpened()
+    for _ in range(3):
+        writer.write(np.zeros((64, 64, 3), dtype=np.uint8))
+    writer.release()
+
+    # Model track called only once because detect_interval=3
+    calls = []
+    def fake_track_frame(*args):
+        calls.append(len(calls))
+        return [Detection((10.0, 10.0, 30.0, 30.0), 0.9, 1)]
+
+    monkeypatch.setattr(pipeline, "load_model", lambda *args: object())
+    monkeypatch.setattr(pipeline, "track_frame", fake_track_frame)
+    monkeypatch.setattr(pipeline, "choose_device", lambda requested: "cpu")
+
+    result, paths = pipeline.run_tracking(video, "person", output_dir=tmp_path / "out",
+                                          detect_interval=3)
+    # Neural detector called only once for 3 frames!
+    assert len(calls) == 1
+    # All 3 frames have observations thanks to Kalman prediction on frames 1 and 2
+    assert [o.frame_index for o in result.observations] == [0, 1, 2]
+    assert [o.track_id for o in result.observations] == [1, 1, 1]
+
+
+def test_pipeline_fps_and_resolution_capping(tmp_path, monkeypatch):
+    video = tmp_path / "clip_highres.mp4"
+    fourcc = getattr(cv2, "VideoWriter_fourcc", None) or getattr(cv2.VideoWriter, "fourcc", None)
+    writer = cv2.VideoWriter(str(video), fourcc(*"mp4v") if fourcc else 0, 60, (100, 100))
+    assert writer.isOpened()
+    for _ in range(6):
+        writer.write(np.zeros((100, 100, 3), dtype=np.uint8))
+    writer.release()
+
+    monkeypatch.setattr(pipeline, "load_model", lambda *args: object())
+    monkeypatch.setattr(pipeline, "track_frame", lambda *args: [])
+    monkeypatch.setattr(pipeline, "choose_device", lambda requested: "cpu")
+
+    result, paths = pipeline.run_tracking(video, "person", output_dir=tmp_path / "out",
+                                          max_fps=30.0, max_res=50)
+    # 60 FPS input capped at 30 FPS -> 3 frames processed out of 6
+    assert result.fps == 30.0
+    assert result.total_frames == 3
+

@@ -57,6 +57,23 @@ def safe_fps(value: float) -> float:
     return value if 1 <= value <= 240 else 30.0
 
 
+def compute_scaled_dimensions(width: int, height: int, max_height: int | None = None) -> tuple[int, int]:
+    if max_height is None or max_height <= 0 or height <= max_height:
+        return width, height
+
+    scale = max_height / float(height)
+    new_width = max(2, int(round(width * scale)))
+    new_height = max(2, int(round(height * scale)))
+
+    # Ensure even dimensions for video codec compatibility
+    if new_width % 2 != 0:
+        new_width -= 1
+    if new_height % 2 != 0:
+        new_height -= 1
+
+    return new_width, new_height
+
+
 def open_video(path: str | Path):
     path = Path(path)
     if not path.is_file():

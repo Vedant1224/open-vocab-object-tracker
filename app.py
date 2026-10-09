@@ -11,12 +11,24 @@ from object_tracker import DEFAULT_MODEL, MODEL_OPTIONS, run_tracking
 st.title("Open-Vocabulary Object Search")
 upload = st.file_uploader("Upload Video", type=["mp4", "mov"])
 query = st.text_input("Object to find", placeholder="e.g. person, excavator, safety helmet")
-model = st.selectbox("Detection model", options=list(MODEL_OPTIONS),
-                     index=list(MODEL_OPTIONS).index(DEFAULT_MODEL),
-                     format_func=lambda checkpoint: MODEL_OPTIONS[checkpoint],
-                     help="Larger YOLOE models can improve detection but take longer. "
-                          "The 11s option uses a different text encoder. "
-                          "The first use of a model downloads its weights.")
+col1, col2 = st.columns(2)
+with col1:
+    default_checkpoint = "yoloe-26n-seg.pt" if "yoloe-26n-seg.pt" in MODEL_OPTIONS else DEFAULT_MODEL
+    model = st.selectbox("Detection model", options=list(MODEL_OPTIONS),
+                         index=list(MODEL_OPTIONS).index(default_checkpoint),
+                         format_func=lambda checkpoint: MODEL_OPTIONS[checkpoint],
+                         help="26n is the smallest and fastest model for real-time tracking.")
+with col2:
+    detect_interval = st.number_input("Detection interval (frames)", min_value=1, max_value=30, value=3, step=1,
+                                      help="Run full YOLOE segmentation every N frames. Intermediate frames use Kalman filter prediction.")
+
+col3, col4 = st.columns(2)
+with col3:
+    max_fps = st.number_input("Max FPS cap", min_value=1.0, max_value=240.0, value=30.0, step=1.0,
+                              help="Cap output video framerate. Inputs with higher FPS are downsampled.")
+with col4:
+    max_res = st.number_input("Max resolution height (px)", min_value=240, max_value=2160, value=720, step=120,
+                              help="Resize input video if height exceeds this value, preserving aspect ratio.")
 
 if st.button("Track Object", type="primary"):
     if upload is None:
@@ -29,12 +41,14 @@ if st.button("Track Object", type="primary"):
         source.write_bytes(upload.getbuffer())
         try:
             with st.spinner("Segmenting and tracking video locally…"):
-                result, paths = run_tracking(source, query, checkpoint=model)
+                result, paths = run_tracking(source, query, checkpoint=model,
+                                             max_fps=float(max_fps), max_res=int(max_res),
+                                             detect_interval=int(detect_interval))
             st.video(str(paths["video"]))
             observed = result.frames_observed
             rate = 100 * observed / result.total_frames if result.total_frames else 0
             st.metric("Frames observed", f"{observed}/{result.total_frames}", f"{rate:.1f}%")
-            st.caption(f"Model: {model} · Device: {result.device} · Runtime: {result.runtime_seconds:.1f} s")
+            st.caption(f"Model: {model} · Device: {result.device} · FPS: {result.fps:.1f} · Runtime: {result.runtime_seconds:.1f} s")
             if observed:
                 st.metric("Last seen", f"{result.last_seen_timestamp:.2f} s (frame {result.last_seen_frame})")
                 st.image(str(paths["image"]), caption="Last observed frame")

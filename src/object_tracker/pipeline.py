@@ -8,12 +8,13 @@ from pathlib import Path
 import cv2
 
 from .detector import DEFAULT_MODEL, load_model, track_frame
-from .tracker import select_target
+from .tracker import KalmanBoxTracker, select_target, warp_mask
 from .trajectory import bbox_centroid, mask_centroid
-from .types import ObjectObservation, TrackingResult
+from .types import Detection, ObjectObservation, TrackingResult
 from .utils import (
     add_observation,
     choose_device,
+    compute_scaled_dimensions,
     is_mps_failure,
     make_writer,
     open_video,
@@ -40,7 +41,10 @@ def output_paths(video: Path, query: str, output_dir: Path) -> dict[str, Path]:
 
 def run_tracking(video: str | Path, query: str, output_dir: str | Path = "data/output",
                  checkpoint: str = DEFAULT_MODEL, confidence: float = 0.25,
-                 device: str = "auto", show: bool = False) -> tuple[TrackingResult, dict[str, Path]]:
+                 device: str = "auto", show: bool = False,
+                 max_fps: float | None = None,
+                 max_res: int | None = None,
+                 detect_interval: int = 1) -> tuple[TrackingResult, dict[str, Path]]:
     query = query.strip()
     if not query:
         raise ValueError("Query cannot be empty")
@@ -57,13 +61,15 @@ def run_tracking(video: str | Path, query: str, output_dir: str | Path = "data/o
     chosen = choose_device(device)
     started = time.perf_counter()
     try:
-        result, paths = _run_once(Path(video), query, Path(output_dir), checkpoint, confidence, chosen, show)
+        result, paths = _run_once(Path(video), query, Path(output_dir), checkpoint, confidence, chosen, show,
+                                  max_fps, max_res, detect_interval)
     except Exception as exc:
         if chosen != "mps" or not is_mps_failure(exc):
             raise
 
         log.warning("MPS inference failed (%s); restarting video on CPU", exc)
-        result, paths = _run_once(Path(video), query, Path(output_dir), checkpoint, confidence, "cpu", show)
+        result, paths = _run_once(Path(video), query, Path(output_dir), checkpoint, confidence, "cpu", show,
+                                  max_fps, max_res, detect_interval)
 
     result.runtime_seconds = time.perf_counter() - started
     save_json(result, paths["json"])
@@ -71,50 +77,113 @@ def run_tracking(video: str | Path, query: str, output_dir: str | Path = "data/o
 
 
 def _run_once(video: Path, query: str, output_dir: Path, checkpoint: str,
-              confidence: float, device: str, show: bool) -> tuple[TrackingResult, dict[str, Path]]:
+              confidence: float, device: str, show: bool,
+              max_fps: float | None = None,
+              max_res: int | None = None,
+              detect_interval: int = 1) -> tuple[TrackingResult, dict[str, Path]]:
     output_dir.mkdir(parents=True, exist_ok=True)
     paths = output_paths(video, query, output_dir)
     model = load_model(checkpoint, query)
     capture = open_video(video)
-    fps = safe_fps(capture.get(cv2.CAP_PROP_FPS))
-    width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
-    height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    writer = make_writer(paths["video"], fps, (width, height))
 
-    result = TrackingResult(query=query, source_video=str(video.resolve()), fps=fps,
+    raw_fps = safe_fps(capture.get(cv2.CAP_PROP_FPS))
+    raw_width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+    raw_height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+
+    output_fps = safe_fps(min(raw_fps, float(max_fps))) if max_fps and max_fps > 0 else raw_fps
+    target_width, target_height = compute_scaled_dimensions(raw_width, raw_height, max_res)
+    writer = make_writer(paths["video"], output_fps, (target_width, target_height))
+
+    result = TrackingResult(query=query, source_video=str(video.resolve()), fps=output_fps,
                             device=device, model_checkpoint=checkpoint)
     
     target_id = None
     previous_box = None
+    kalman_tracker: KalmanBoxTracker | None = None
+    last_target: Detection | None = None
+
+    raw_frame_idx = 0
+    next_sample_frame = 0.0
+    frame_step = raw_fps / output_fps if output_fps > 0 else 1.0
+    dt = 1.0 / output_fps if output_fps > 0 else (1.0 / 30.0)
+    stride = max(1, int(detect_interval))
+
     try:
         while True:
             ok, frame = capture.read()
             if not ok:
                 break
 
-            detections = track_frame(model, frame, device, confidence)
-            missed_frames = (result.total_frames - result.observations[-1].frame_index - 1
-                             if result.observations else 0)
+            if raw_frame_idx + 1e-4 < next_sample_frame:
+                raw_frame_idx += 1
+                continue
 
-            target = select_target(detections, target_id, previous_box, missed_frames)
-            if target is not None:
-                if target.track_id is not None and target.track_id != target_id:
-                    if target_id is not None:
-                        result.id_reassignments += 1
+            next_sample_frame += frame_step
+            raw_frame_idx += 1
 
-                    target_id = target.track_id
+            if (frame.shape[1], frame.shape[0]) != (target_width, target_height):
+                frame = cv2.resize(frame, (target_width, target_height), interpolation=cv2.INTER_AREA)
 
-                previous_box = target.bbox_xyxy
-                centroid = mask_centroid(target.mask) or bbox_centroid(target.bbox_xyxy)
-                observation = ObjectObservation(
-                    result.total_frames,
-                    timestamp_seconds(result.total_frames, fps),
-                    target.track_id,
-                    target.confidence,
-                    target.bbox_xyxy,
-                    centroid,
-                )
-                add_observation(result, observation)
+            should_detect = (stride <= 1) or (result.total_frames % stride == 0)
+
+            if should_detect:
+                detections = track_frame(model, frame, device, confidence)
+                missed_frames = (result.total_frames - result.observations[-1].frame_index - 1
+                                 if result.observations else 0)
+
+                target = select_target(detections, target_id, previous_box, missed_frames)
+                if target is not None:
+                    if target.track_id is not None and target.track_id != target_id:
+                        if target_id is not None:
+                            result.id_reassignments += 1
+
+                        target_id = target.track_id
+
+                    previous_box = target.bbox_xyxy
+                    if kalman_tracker is None:
+                        kalman_tracker = KalmanBoxTracker(target.bbox_xyxy)
+                    else:
+                        kalman_tracker.predict(dt)
+                        kalman_tracker.update(target.bbox_xyxy)
+
+                    last_target = target
+                    centroid = mask_centroid(target.mask) or bbox_centroid(target.bbox_xyxy)
+                    observation = ObjectObservation(
+                        result.total_frames,
+                        timestamp_seconds(result.total_frames, output_fps),
+                        target.track_id,
+                        target.confidence,
+                        target.bbox_xyxy,
+                        centroid,
+                    )
+                    add_observation(result, observation)
+                else:
+                    if kalman_tracker is not None and missed_frames > (2 * stride):
+                        kalman_tracker = None
+                        last_target = None
+            else:
+                if kalman_tracker is not None and last_target is not None:
+                    pred_box = kalman_tracker.predict(dt)
+                    pred_mask = warp_mask(last_target.mask, last_target.bbox_xyxy, pred_box, (target_height, target_width))
+                    pred_centroid = mask_centroid(pred_mask) or bbox_centroid(pred_box)
+                    target = Detection(
+                        bbox_xyxy=pred_box,
+                        confidence=last_target.confidence,
+                        track_id=target_id,
+                        mask=pred_mask,
+                    )
+                    previous_box = pred_box
+                    observation = ObjectObservation(
+                        result.total_frames,
+                        timestamp_seconds(result.total_frames, output_fps),
+                        target.track_id,
+                        target.confidence,
+                        target.bbox_xyxy,
+                        pred_centroid,
+                    )
+                    add_observation(result, observation)
+                else:
+                    target = None
 
             annotated = annotate(frame, query, target, result.observations)
             writer.write(annotated)
