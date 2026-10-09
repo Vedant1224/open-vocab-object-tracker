@@ -39,139 +39,120 @@ def select_target(detections: list[Detection], target_id: int | None,
     return best
 
 
-class KalmanBoxTracker:
-    """Kalman filter for bounding box tracking parameterized by continuous time delta."""
+def extract_feature_points(gray: np.ndarray, bbox_xyxy: tuple[float, float, float, float],
+                           mask: np.ndarray | None = None, max_corners: int = 40) -> np.ndarray | None:
+    """Find Shi-Tomasi corner points inside the target mask or bounding box."""
+    # hi prof. shi :) inventing an algorithm is so cool
 
-    def __init__(self, bbox_xyxy: tuple[float, float, float, float]):
-        x1, y1, x2, y2 = bbox_xyxy
-        w = max(1.0, float(x2 - x1))
-        h = max(1.0, float(y2 - y1))
-        cx = float(x1) + w / 2.0
-        cy = float(y1) + h / 2.0
+    height, width = gray.shape[:2]
+    x1, y1, x2, y2 = [int(round(v)) for v in bbox_xyxy]
+    x1, x2 = max(0, min(x1, width)), max(0, min(x2, width))
+    y1, y2 = max(0, min(y1, height)), max(0, min(y2, height))
+    if x2 <= x1 or y2 <= y1:
+        return None
 
-        # State: [cx, cy, w, h, vx, vy, vw, vh]
-        self.state = np.array([cx, cy, w, h, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    search_roi = np.zeros((height, width), dtype=np.uint8)
+    if mask is not None and np.any(mask):
+        m = mask
+        if m.shape[:2] != (height, width):
+            m = cv2.resize(m.astype(np.uint8), (width, height), interpolation=cv2.INTER_NEAREST) > 0
+        search_roi[m] = 255
+    else:
+        search_roi[y1:y2, x1:x2] = 255
 
-        # State covariance P
-        self.P = np.diag([10.0, 10.0, 10.0, 10.0, 100.0, 100.0, 100.0, 100.0]).astype(np.float64)
+    points = cv2.goodFeaturesToTrack(
+        gray, maxCorners=max_corners, qualityLevel=0.01,
+        minDistance=4, mask=search_roi
+    )
 
-        # Measurement matrix H (observes [cx, cy, w, h])
-        self.H = np.zeros((4, 8), dtype=np.float64)
-        self.H[0, 0] = 1.0
-        self.H[1, 1] = 1.0
-        self.H[2, 2] = 1.0
-        self.H[3, 3] = 1.0
+    # If mask region had too little texture, fallback to bounding box
+    if points is None and mask is not None:
+        search_roi = np.zeros((height, width), dtype=np.uint8)
+        search_roi[y1:y2, x1:x2] = 255
+        points = cv2.goodFeaturesToTrack(
+            gray, maxCorners=max_corners, qualityLevel=0.01,
+            minDistance=4, mask=search_roi
+        )
 
-        # Measurement noise covariance R
-        self.R = np.diag([1.0, 1.0, 1.0, 1.0]).astype(np.float64)
+    # If still no corners found, place a small fallback grid inside the bbox
+    if points is None:
+        xs = np.linspace(x1 + (x2 - x1) * 0.25, x2 - (x2 - x1) * 0.25, 3)
+        ys = np.linspace(y1 + (y2 - y1) * 0.25, y2 - (y2 - y1) * 0.25, 3)
+        grid_x, grid_y = np.meshgrid(xs, ys)
+        points = np.stack([grid_x.ravel(), grid_y.ravel()], axis=-1).reshape(-1, 1, 2).astype(np.float32)
 
-    def predict(self, dt: float) -> tuple[float, float, float, float]:
-        """Advance the state using the kinematic motion model with time delta dt."""
-        dt = max(float(dt), 1e-4)
-
-        # Transition matrix F(dt)
-        F = np.eye(8, dtype=np.float64)
-        F[0, 4] = dt
-        F[1, 5] = dt
-        F[2, 6] = dt
-        F[3, 7] = dt
-
-        # Process noise covariance Q(dt)
-        q_pos = 1.0 * dt
-        q_vel = 10.0 * dt
-        Q = np.diag([q_pos, q_pos, q_pos, q_pos, q_vel, q_vel, q_vel, q_vel]).astype(np.float64)
-
-        # State and covariance prediction
-        self.state = F @ self.state
-        self.P = F @ self.P @ F.T + Q
-
-        # Keep dimensions positive
-        self.state[2] = max(1.0, self.state[2])
-        self.state[3] = max(1.0, self.state[3])
-
-        return self.get_bbox()
-
-    def update(self, bbox_xyxy: tuple[float, float, float, float]) -> None:
-        """Update state estimate with a measured bounding box."""
-        x1, y1, x2, y2 = bbox_xyxy
-        w = max(1.0, float(x2 - x1))
-        h = max(1.0, float(y2 - y1))
-        cx = float(x1) + w / 2.0
-        cy = float(y1) + h / 2.0
-
-        z = np.array([cx, cy, w, h], dtype=np.float64)
-
-        # Innovation (measurement residual)
-        y = z - (self.H @ self.state)
-
-        # Innovation covariance
-        S = self.H @ self.P @ self.H.T + self.R
-
-        # Kalman gain
-        K = self.P @ self.H.T @ np.linalg.inv(S)
-
-        # Updated state and covariance
-        self.state = self.state + (K @ y)
-        I = np.eye(8, dtype=np.float64)
-        self.P = (I - K @ self.H) @ self.P
-
-        self.state[2] = max(1.0, self.state[2])
-        self.state[3] = max(1.0, self.state[3])
-
-    def get_bbox(self) -> tuple[float, float, float, float]:
-        cx, cy, w, h = self.state[:4]
-        x1 = cx - w / 2.0
-        y1 = cy - h / 2.0
-        x2 = cx + w / 2.0
-        y2 = cy + h / 2.0
-        return (float(x1), float(y1), float(x2), float(y2))
+    return np.ascontiguousarray(points, dtype=np.float32)
 
 
-def warp_mask(mask: np.ndarray | None,
-              src_box: tuple[float, float, float, float],
-              dst_box: tuple[float, float, float, float],
-              frame_shape: tuple[int, int]) -> np.ndarray | None:
-    """Warp previous segmentation mask to fit the new predicted bounding box."""
+def track_optical_flow(prev_gray: np.ndarray, curr_gray: np.ndarray,
+                       points: np.ndarray | None) -> tuple[float, float, np.ndarray | None]:
+    """Calculate median (dx, dy) displacement between consecutive grayscale frames."""
+    if points is None or len(points) == 0:
+        return 0.0, 0.0, None
+
+    pts = np.ascontiguousarray(points, dtype=np.float32)
+    if pts.ndim == 2:
+        pts = pts.reshape(-1, 1, 2)
+
+    next_pts = np.empty_like(pts)
+    next_pts, status, _ = cv2.calcOpticalFlowPyrLK(
+        prev_gray, curr_gray, pts, next_pts,
+        winSize=(21, 21), maxLevel=3,
+        criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 30, 0.01)
+    )
+
+    if next_pts is None or status is None:
+        return 0.0, 0.0, None
+
+    valid = status.ravel() == 1
+    if not np.any(valid):
+        return 0.0, 0.0, None
+
+    valid_prev = pts[valid].reshape(-1, 2)
+    valid_next = next_pts[valid].reshape(-1, 2)
+
+    displacements = valid_next - valid_prev
+    dx = float(np.median(displacements[:, 0]))
+    dy = float(np.median(displacements[:, 1]))
+
+    return dx, dy, valid_next.reshape(-1, 1, 2)
+
+
+def translate_bbox(bbox: tuple[float, float, float, float], dx: float, dy: float,
+                   frame_shape: tuple[int, int]) -> tuple[float, float, float, float]:
+    """Translate bounding box by (dx, dy) and clamp to frame boundaries."""
+    height, width = frame_shape
+    x1, y1, x2, y2 = bbox
+
+    nx1 = x1 + dx
+    ny1 = y1 + dy
+    nx2 = x2 + dx
+    ny2 = y2 + dy
+
+    # Clamp coordinates while ensuring box dimensions remain valid (> 1px)
+    nx1 = max(0.0, min(float(width) - 1.0, nx1))
+    ny1 = max(0.0, min(float(height) - 1.0, ny1))
+    nx2 = max(nx1 + 1.0, min(float(width), nx2))
+    ny2 = max(ny1 + 1.0, min(float(height), ny2))
+    return (float(nx1), float(ny1), float(nx2), float(ny2))
+
+
+def translate_mask(mask: np.ndarray | None, dx: float, dy: float,
+                   frame_shape: tuple[int, int]) -> np.ndarray | None:
+    """Rigidly translate mask by (dx, dy) without shape distortion."""
     if mask is None or not np.any(mask):
         return None
 
     height, width = frame_shape
-    sx1, sy1, sx2, sy2 = [int(round(v)) for v in src_box]
-    dx1, dy1, dx2, dy2 = [int(round(v)) for v in dst_box]
+    m = mask
+    if m.shape[:2] != (height, width):
+        m = cv2.resize(m.astype(np.uint8), (width, height), interpolation=cv2.INTER_NEAREST) > 0
 
-    m_h, m_w = mask.shape[:2]
-    sx1, sx2 = max(0, min(sx1, m_w)), max(0, min(sx2, m_w))
-    sy1, sy2 = max(0, min(sy1, m_h)), max(0, min(sy2, m_h))
-    if sx2 <= sx1 or sy2 <= sy1:
-        return None
-
-    src_patch = mask[sy1:sy2, sx1:sx2]
-    if not np.any(src_patch):
-        return None
-
-    target_w = dx2 - dx1
-    target_h = dy2 - dy1
-    if target_w <= 0 or target_h <= 0:
-        return None
-
-    cdx1, cdx2 = max(0, min(dx1, width)), max(0, min(dx2, width))
-    cdy1, cdy2 = max(0, min(dy1, height)), max(0, min(dy2, height))
-    if cdx2 <= cdx1 or cdy2 <= cdy1:
-        return None
-
-    resized_patch = cv2.resize(
-        src_patch.astype(np.uint8),
-        (target_w, target_h),
-        interpolation=cv2.INTER_NEAREST,
+    M = np.array([[1.0, 0.0, float(dx)], [0.0, 1.0, float(dy)]], dtype=np.float32)
+    src_mask = np.ascontiguousarray(m.astype(np.uint8))
+    translated = cv2.warpAffine(
+        src_mask, M, (int(width), int(height)), flags=cv2.INTER_NEAREST
     )
-
-    ox1 = max(0, -dx1)
-    oy1 = max(0, -dy1)
-    ox2 = ox1 + (cdx2 - cdx1)
-    oy2 = oy1 + (cdy2 - cdy1)
-
-    cropped_patch = resized_patch[oy1:oy2, ox1:ox2]
-
-    dst_mask = np.zeros((height, width), dtype=bool)
-    dst_mask[cdy1:cdy2, cdx1:cdx2] = cropped_patch > 0
-    return dst_mask
+    if not np.any(translated):
+        return None
+    return translated > 0

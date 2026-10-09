@@ -135,40 +135,43 @@ def test_package_main_invokes_cli(monkeypatch):
     assert called
 
 
-def test_kalman_box_tracker_motion():
-    from object_tracker.tracker import KalmanBoxTracker
+def test_optical_flow_tracking():
+    from object_tracker.tracker import extract_feature_points, track_optical_flow, translate_bbox
 
-    tracker = KalmanBoxTracker((10.0, 10.0, 30.0, 30.0))
-    # Predict with small dt: box should be nearly identical initially
-    box1 = tracker.predict(dt=0.033)
-    assert abs(box1[0] - 10.0) < 1.0 and abs(box1[2] - 30.0) < 1.0
+    # Create synthetic frame with high-contrast corner (square at 20, 20)
+    img1 = np.zeros((100, 100), dtype=np.uint8)
+    cv2.rectangle(img1, (20, 20), (40, 40), 255, -1)
 
-    # Measurement update with motion (shifted right by 10 px in 0.1s -> velocity ~ 100 px/s)
-    tracker.update((20.0, 10.0, 40.0, 30.0))
-    # Next prediction should project continuing rightward motion
-    box2 = tracker.predict(dt=0.1)
-    assert box2[0] > 15.0
+    pts = extract_feature_points(img1, (15.0, 15.0, 45.0, 45.0))
+    assert pts is not None and len(pts) > 0
+
+    # Shift image by +5 in x, +3 in y
+    img2 = np.zeros((100, 100), dtype=np.uint8)
+    cv2.rectangle(img2, (25, 23), (45, 43), 255, -1)
+
+    dx, dy, next_pts = track_optical_flow(img1, img2, pts)
+    assert abs(dx - 5.0) < 0.5
+    assert abs(dy - 3.0) < 0.5
+
+    box = translate_bbox((15.0, 15.0, 45.0, 45.0), dx, dy, (100, 100))
+    assert abs(box[0] - 20.0) < 0.5 and abs(box[1] - 18.0) < 0.5
 
 
-def test_warp_mask():
-    from object_tracker.tracker import warp_mask
+def test_translate_mask():
+    from object_tracker.tracker import translate_mask
 
-    # Create 100x100 frame with 20x20 mask at (10, 10, 30, 30)
     mask = np.zeros((100, 100), dtype=bool)
-    mask[10:30, 10:30] = True
+    mask[20:40, 20:40] = True
 
-    # Warp to destination (20, 20, 40, 40)
-    warped = warp_mask(mask, (10, 10, 30, 30), (20, 20, 40, 40), (100, 100))
-    assert warped is not None
-    assert warped.shape == (100, 100)
-    assert warped[25, 25]  # Point inside new box is True
-    assert not warped[5, 5]  # Outside is False
-
-    # Empty mask returns None
-    assert warp_mask(None, (0, 0, 10, 10), (10, 10, 20, 20), (100, 100)) is None
+    shifted = translate_mask(mask, 10.0, 5.0, (100, 100))
+    assert shifted is not None
+    assert shifted.shape == (100, 100)
+    assert shifted[25, 30]  # Point inside (20+5, 20+10) is True
+    assert not shifted[20, 20]  # Old top-left is now False
+    assert translate_mask(None, 5.0, 5.0, (100, 100)) is None
 
 
-def test_pipeline_detect_interval_and_kalman(tmp_path, monkeypatch):
+def test_pipeline_detect_interval_and_optical_flow(tmp_path, monkeypatch):
     video = tmp_path / "clip.mp4"
     fourcc = getattr(cv2, "VideoWriter_fourcc", None) or getattr(cv2.VideoWriter, "fourcc", None)
     writer = cv2.VideoWriter(str(video), fourcc(*"mp4v") if fourcc else 0, 10, (64, 64))
@@ -177,7 +180,6 @@ def test_pipeline_detect_interval_and_kalman(tmp_path, monkeypatch):
         writer.write(np.zeros((64, 64, 3), dtype=np.uint8))
     writer.release()
 
-    # Model track called only once because detect_interval=3
     calls = []
     def fake_track_frame(*args):
         calls.append(len(calls))
@@ -189,9 +191,7 @@ def test_pipeline_detect_interval_and_kalman(tmp_path, monkeypatch):
 
     result, paths = pipeline.run_tracking(video, "person", output_dir=tmp_path / "out",
                                           detect_interval=3)
-    # Neural detector called only once for 3 frames!
     assert len(calls) == 1
-    # All 3 frames have observations thanks to Kalman prediction on frames 1 and 2
     assert [o.frame_index for o in result.observations] == [0, 1, 2]
     assert [o.track_id for o in result.observations] == [1, 1, 1]
 

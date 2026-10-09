@@ -6,9 +6,16 @@ import time
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 from .detector import DEFAULT_MODEL, load_model, track_frame
-from .tracker import KalmanBoxTracker, select_target, warp_mask
+from .tracker import (
+    extract_feature_points,
+    select_target,
+    track_optical_flow,
+    translate_bbox,
+    translate_mask,
+)
 from .trajectory import bbox_centroid, mask_centroid
 from .types import Detection, ObjectObservation, TrackingResult
 from .utils import (
@@ -99,13 +106,15 @@ def _run_once(video: Path, query: str, output_dir: Path, checkpoint: str,
     
     target_id = None
     previous_box = None
-    kalman_tracker: KalmanBoxTracker | None = None
     last_target: Detection | None = None
+    prev_gray: np.ndarray | None = None
+    track_points: np.ndarray | None = None
+    cum_dx: float = 0.0
+    cum_dy: float = 0.0
 
     raw_frame_idx = 0
     next_sample_frame = 0.0
     frame_step = raw_fps / output_fps if output_fps > 0 else 1.0
-    dt = 1.0 / output_fps if output_fps > 0 else (1.0 / 30.0)
     stride = max(1, int(detect_interval))
 
     try:
@@ -124,6 +133,7 @@ def _run_once(video: Path, query: str, output_dir: Path, checkpoint: str,
             if (frame.shape[1], frame.shape[0]) != (target_width, target_height):
                 frame = cv2.resize(frame, (target_width, target_height), interpolation=cv2.INTER_AREA)
 
+            curr_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             should_detect = (stride <= 1) or (result.total_frames % stride == 0)
 
             if should_detect:
@@ -140,13 +150,11 @@ def _run_once(video: Path, query: str, output_dir: Path, checkpoint: str,
                         target_id = target.track_id
 
                     previous_box = target.bbox_xyxy
-                    if kalman_tracker is None:
-                        kalman_tracker = KalmanBoxTracker(target.bbox_xyxy)
-                    else:
-                        kalman_tracker.predict(dt)
-                        kalman_tracker.update(target.bbox_xyxy)
-
                     last_target = target
+                    cum_dx = 0.0
+                    cum_dy = 0.0
+                    track_points = extract_feature_points(curr_gray, target.bbox_xyxy, target.mask)
+
                     centroid = mask_centroid(target.mask) or bbox_centroid(target.bbox_xyxy)
                     observation = ObjectObservation(
                         result.total_frames,
@@ -158,14 +166,19 @@ def _run_once(video: Path, query: str, output_dir: Path, checkpoint: str,
                     )
                     add_observation(result, observation)
                 else:
-                    if kalman_tracker is not None and missed_frames > (2 * stride):
-                        kalman_tracker = None
+                    if missed_frames > (2 * stride):
                         last_target = None
+                        track_points = None
             else:
-                if kalman_tracker is not None and last_target is not None:
-                    pred_box = kalman_tracker.predict(dt)
-                    pred_mask = warp_mask(last_target.mask, last_target.bbox_xyxy, pred_box, (target_height, target_width))
+                if last_target is not None and prev_gray is not None:
+                    dx, dy, track_points = track_optical_flow(prev_gray, curr_gray, track_points)
+                    cum_dx += dx
+                    cum_dy += dy
+
+                    pred_box = translate_bbox(last_target.bbox_xyxy, cum_dx, cum_dy, (target_height, target_width))
+                    pred_mask = translate_mask(last_target.mask, cum_dx, cum_dy, (target_height, target_width))
                     pred_centroid = mask_centroid(pred_mask) or bbox_centroid(pred_box)
+
                     target = Detection(
                         bbox_xyxy=pred_box,
                         confidence=last_target.confidence,
@@ -173,6 +186,7 @@ def _run_once(video: Path, query: str, output_dir: Path, checkpoint: str,
                         mask=pred_mask,
                     )
                     previous_box = pred_box
+
                     observation = ObjectObservation(
                         result.total_frames,
                         timestamp_seconds(result.total_frames, output_fps),
@@ -184,6 +198,8 @@ def _run_once(video: Path, query: str, output_dir: Path, checkpoint: str,
                     add_observation(result, observation)
                 else:
                     target = None
+
+            prev_gray = curr_gray
 
             annotated = annotate(frame, query, target, result.observations)
             writer.write(annotated)
