@@ -3,12 +3,13 @@ import json
 import cv2
 import numpy as np
 
-import object_tracker.tracker as tracker
+import object_tracker.pipeline as pipeline
 
-from object_tracker.results import add_observation, save_json
-from object_tracker.models import DEFAULT_MODEL, MODEL_OPTIONS
-from object_tracker.tracker import output_paths, select_target
+from object_tracker.detector import DEFAULT_MODEL, MODEL_OPTIONS
+from object_tracker.pipeline import output_paths, run_tracking
+from object_tracker.tracker import select_target
 from object_tracker.types import Detection, ObjectObservation, TrackingResult
+from object_tracker.utils import add_observation, save_json
 
 
 def test_target_selection():
@@ -70,9 +71,9 @@ def test_mps_failure_restarts_on_cpu(tmp_path, monkeypatch):
         return TrackingResult("person", str(source), 30, device="cpu"), {
             "json": tmp_path / "result.json"}
 
-    monkeypatch.setattr(tracker, "choose_device", lambda requested: "mps")
-    monkeypatch.setattr(tracker, "_run_once", fake_run)
-    result, paths = tracker.run_tracking(source, "person")
+    monkeypatch.setattr(pipeline, "choose_device", lambda requested: "mps")
+    monkeypatch.setattr(pipeline, "_run_once", fake_run)
+    result, paths = pipeline.run_tracking(source, "person")
     assert devices == ["mps", "cpu"]
     assert result.device == "cpu"
     assert json.loads(paths["json"].read_text())["device"] == "cpu"
@@ -88,17 +89,18 @@ def test_default_model_is_selectable_and_used(tmp_path, monkeypatch):
         return TrackingResult(query, str(video), 30, device=device), {
             "json": tmp_path / "result.json"}
 
-    monkeypatch.setattr(tracker, "choose_device", lambda requested: "cpu")
-    monkeypatch.setattr(tracker, "_run_once", fake_run)
-    tracker.run_tracking(source, "person")
-    tracker.run_tracking(source, "person", checkpoint="yoloe-26m-seg.pt")
+    monkeypatch.setattr(pipeline, "choose_device", lambda requested: "cpu")
+    monkeypatch.setattr(pipeline, "_run_once", fake_run)
+    pipeline.run_tracking(source, "person")
+    pipeline.run_tracking(source, "person", checkpoint="yoloe-26m-seg.pt")
     assert DEFAULT_MODEL in MODEL_OPTIONS
     assert checkpoints == [DEFAULT_MODEL, "yoloe-26m-seg.pt"]
 
 
 def test_pipeline_rebinds_only_to_observed_short_gap_detection(tmp_path, monkeypatch):
     video = tmp_path / "clip.mp4"
-    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), 5, (64, 64))
+    fourcc = getattr(cv2, "VideoWriter_fourcc", None) or getattr(cv2.VideoWriter, "fourcc", None)
+    writer = cv2.VideoWriter(str(video), fourcc(*"mp4v") if fourcc else 0, 5, (64, 64))
     assert writer.isOpened()
     for _ in range(3):
         writer.write(np.zeros((64, 64, 3), dtype=np.uint8))
@@ -108,12 +110,26 @@ def test_pipeline_rebinds_only_to_observed_short_gap_detection(tmp_path, monkeyp
         [],
         [Detection((11, 10, 31, 30), .7, 2)],
     ])
-    monkeypatch.setattr(tracker, "load_model", lambda *args: object())
-    monkeypatch.setattr(tracker, "track_frame", lambda *args: next(observations))
-    monkeypatch.setattr(tracker, "choose_device", lambda requested: "cpu")
-    result, paths = tracker.run_tracking(video, "person", output_dir=tmp_path / "out")
+    monkeypatch.setattr(pipeline, "load_model", lambda *args: object())
+    monkeypatch.setattr(pipeline, "track_frame", lambda *args: next(observations))
+    monkeypatch.setattr(pipeline, "choose_device", lambda requested: "cpu")
+    result, paths = pipeline.run_tracking(video, "person", output_dir=tmp_path / "out")
     assert [o.frame_index for o in result.observations] == [0, 2]
     assert [o.track_id for o in result.observations] == [1, 2]
     assert result.id_reassignments == 1
     assert json.loads(paths["json"].read_text())["id_reassignments"] == 1
     assert json.loads(paths["json"].read_text())["model_checkpoint"] == DEFAULT_MODEL
+
+
+def test_package_main_invokes_cli(monkeypatch):
+    import object_tracker.__main__ as pkg_main
+
+    called = False
+
+    def fake_main():
+        nonlocal called
+        called = True
+
+    monkeypatch.setattr(pkg_main, "main", fake_main)
+    pkg_main.main()
+    assert called

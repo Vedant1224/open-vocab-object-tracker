@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from object_tracker.model import extract_detections
+from object_tracker.detector import extract_detections
 from object_tracker.trajectory import mask_centroid
 
 

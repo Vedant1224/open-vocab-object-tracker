@@ -1,6 +1,6 @@
 import pytest
 
-from object_tracker.video import safe_fps, timestamp_seconds
+from object_tracker.utils import safe_fps, timestamp_seconds
 
 
 def test_timestamps_and_fps():

@@ -1,5 +1,6 @@
 .venv/
 .DS_Store
+.vscode/
 *.egg-info/
 build/
 __pycache__/

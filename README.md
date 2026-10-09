@@ -21,7 +21,7 @@ Put an MP4 or MOV in `data/input/`, or record a short webcam clip:
 
 ```bash
 python scripts/record_test_video.py
-python -m object_tracker.cli --video data/input/webcam_sample.mp4 --query "person"
+python -m object_tracker --video data/input/webcam_sample.mp4 --query "person"
 ```
 
 Press `q` or space to stop recording. The query is used exactly as entered. For a worksite video, try `person`, `construction worker`, or an object such as `excavator`. The output files are named from the input video and query; for the command above, they are:
@@ -50,7 +50,7 @@ The default is **YOLOE-26s**, a balanced choice. Select a checkpoint in the Stre
 | `yoloe-11l-seg.pt` | Largest listed 11-family model with that text encoder |
 
 ```bash
-python -m object_tracker.cli --video data/input/worksite.mp4 --query "person" --model yoloe-26m-seg.pt
+python -m object_tracker --video data/input/worksite.mp4 --query "person" --model yoloe-26m-seg.pt
 ```
 
 The `n/s/m/l/x` choice changes model size and may improve visual detection, at a cost in memory and runtime. It is not a switch to a more capable language model. The 11s family uses a different text encoder; compare it on your own clips before assuming it understands a description better. A local text-prompted YOLOE checkpoint path can also be supplied to `--model`. Prompt-free (`-pf`) weights are incompatible with this app's text-query path. See the [official YOLOE model list](https://docs.ultralytics.com/models/yoloe/) for checkpoint details.

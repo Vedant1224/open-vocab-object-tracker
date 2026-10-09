@@ -5,8 +5,7 @@ from uuid import uuid4
 
 import streamlit as st
 
-from object_tracker import run_tracking
-from object_tracker.models import DEFAULT_MODEL, MODEL_OPTIONS
+from object_tracker import DEFAULT_MODEL, MODEL_OPTIONS, run_tracking
 
 
 st.title("Open-Vocabulary Object Search")
