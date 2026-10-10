@@ -20,7 +20,7 @@ with col1:
                          help="26n is the smallest and fastest model for real-time tracking.")
 with col2:
     detect_interval = st.number_input("Detection interval (frames)", min_value=1, max_value=30, value=3, step=1,
-                                      help="Run full YOLOE segmentation every N frames. Intermediate frames use Kalman filter prediction.")
+                                      help="Run full YOLOE segmentation every N frames. Intermediate frames use optical flow tracking.")
 
 col3, col4 = st.columns(2)
 with col3:

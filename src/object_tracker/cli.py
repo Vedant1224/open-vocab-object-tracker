@@ -22,7 +22,7 @@ def main() -> None:
     parser.add_argument("--max-res", type=int, default=720,
                         help="Cap max frame height in pixels, preserving aspect ratio (default: 720)")
     parser.add_argument("--detect-interval", type=int, default=3,
-                        help="Run YOLOE segmentation every N frames; intermediate frames use Kalman tracking (default: 3)")
+                        help="Run YOLOE segmentation every N frames; intermediate frames use optical flow tracking (default: 3)")
 
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
