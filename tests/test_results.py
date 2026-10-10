@@ -157,6 +157,40 @@ def test_optical_flow_tracking():
     assert abs(box[0] - 20.0) < 0.5 and abs(box[1] - 18.0) < 0.5
 
 
+def test_optical_flow_fast_motion():
+    from object_tracker.tracker import extract_feature_points, track_optical_flow
+
+    # Fast motion of 18 pixels (typical human stride across frames)
+    img1 = np.zeros((120, 120), dtype=np.uint8)
+    cv2.rectangle(img1, (60, 40), (90, 70), 255, -1)
+
+    pts = extract_feature_points(img1, (55.0, 35.0, 95.0, 75.0))
+    assert pts is not None and len(pts) > 0
+
+    img2 = np.zeros((120, 120), dtype=np.uint8)
+    cv2.rectangle(img2, (42, 42), (72, 72), 255, -1)
+
+    dx, dy, _ = track_optical_flow(img1, img2, pts)
+    assert abs(dx - (-18.0)) < 1.0
+    assert abs(dy - 2.0) < 1.0
+
+
+def test_feature_points_mask_erosion_inside_foreground():
+    from object_tracker.tracker import extract_feature_points
+
+    gray = np.zeros((100, 100), dtype=np.uint8)
+    cv2.rectangle(gray, (20, 20), (60, 60), 200, -1)
+    mask = np.zeros((100, 100), dtype=bool)
+    mask[20:60, 20:60] = True
+
+    pts = extract_feature_points(gray, (20.0, 20.0, 60.0, 60.0), mask=mask)
+    assert pts is not None and len(pts) > 0
+    # All points must be strictly inside the original mask
+    for pt in pts:
+        x, y = int(round(pt[0, 0])), int(round(pt[0, 1]))
+        assert mask[y, x], f"Point ({x}, {y}) leaked outside mask"
+
+
 def test_translate_mask():
     from object_tracker.tracker import translate_mask
 

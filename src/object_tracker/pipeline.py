@@ -111,6 +111,7 @@ def _run_once(video: Path, query: str, output_dir: Path, checkpoint: str,
     track_points: np.ndarray | None = None
     cum_dx: float = 0.0
     cum_dy: float = 0.0
+    last_seen_annotated: np.ndarray | None = None
 
     raw_frame_idx = 0
     next_sample_frame = 0.0
@@ -204,8 +205,7 @@ def _run_once(video: Path, query: str, output_dir: Path, checkpoint: str,
             annotated = annotate(frame, query, target, result.observations)
             writer.write(annotated)
             if target is not None:
-                if not cv2.imwrite(str(paths["image"]), annotated):
-                    raise RuntimeError(f"Could not save last-seen image: {paths['image']}")
+                last_seen_annotated = annotated
 
             if show:
                 cv2.imshow("Object tracking (press q to stop)", annotated)
@@ -221,7 +221,10 @@ def _run_once(video: Path, query: str, output_dir: Path, checkpoint: str,
         if show:
             cv2.destroyAllWindows()
 
-    if not result.observations:
+    if last_seen_annotated is not None:
+        if not cv2.imwrite(str(paths["image"]), last_seen_annotated):
+            raise RuntimeError(f"Could not save last-seen image: {paths['image']}")
+    else:
         paths["image"].unlink(missing_ok=True)
 
     return result, paths

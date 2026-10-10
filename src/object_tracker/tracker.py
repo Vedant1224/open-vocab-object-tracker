@@ -40,8 +40,9 @@ def select_target(detections: list[Detection], target_id: int | None,
 
 
 def extract_feature_points(gray: np.ndarray, bbox_xyxy: tuple[float, float, float, float],
-                           mask: np.ndarray | None = None, max_corners: int = 40) -> np.ndarray | None:
-    """Find Shi-Tomasi corner points inside the target mask or bounding box."""
+                           mask: np.ndarray | None = None, max_corners: int = 40,
+                           win_size: tuple[int, int] = (15, 15)) -> np.ndarray | None:
+    """Find Shi-Tomasi corner points strictly inside the target mask or bounding box."""
     # hi prof. shi :) inventing an algorithm is so cool
 
     height, width = gray.shape[:2]
@@ -52,41 +53,68 @@ def extract_feature_points(gray: np.ndarray, bbox_xyxy: tuple[float, float, floa
         return None
 
     search_roi = np.zeros((height, width), dtype=np.uint8)
+    clean_mask: np.ndarray | None = None
     if mask is not None and np.any(mask):
-        m = mask
-        if m.shape[:2] != (height, width):
-            m = cv2.resize(m.astype(np.uint8), (width, height), interpolation=cv2.INTER_NEAREST) > 0
-        search_roi[m] = 255
+        clean_mask = mask.astype(np.uint8)
+        if clean_mask.shape[:2] != (height, width):
+            clean_mask = cv2.resize(clean_mask, (width, height), interpolation=cv2.INTER_NEAREST)
+
+        # Erode mask so the LK window stays strictly inside the foreground
+        k_w = max(3, win_size[0] if win_size[0] % 2 != 0 else win_size[0] + 1)
+        k_h = max(3, win_size[1] if win_size[1] % 2 != 0 else win_size[1] + 1)
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_w, k_h))
+        eroded = cv2.erode(clean_mask, kernel, iterations=1)
+
+        if np.count_nonzero(eroded) >= 30:
+            search_roi[eroded > 0] = 255
+        else:
+            search_roi[clean_mask > 0] = 255
     else:
-        search_roi[y1:y2, x1:x2] = 255
+        # Inset bbox to avoid boundary contamination with background
+        margin_x = int((x2 - x1) * 0.15)
+        margin_y = int((y2 - y1) * 0.15)
+        ix1, ix2 = x1 + margin_x, x2 - margin_x
+        iy1, iy2 = y1 + margin_y, y2 - margin_y
+        if ix2 > ix1 and iy2 > iy1:
+            search_roi[iy1:iy2, ix1:ix2] = 255
+        else:
+            search_roi[y1:y2, x1:x2] = 255
 
     points = cv2.goodFeaturesToTrack(
         gray, maxCorners=max_corners, qualityLevel=0.01,
         minDistance=4, mask=search_roi
     )
 
-    # If mask region had too little texture, fallback to bounding box
-    if points is None and mask is not None:
-        search_roi = np.zeros((height, width), dtype=np.uint8)
-        search_roi[y1:y2, x1:x2] = 255
+    # If eroded mask had too little texture, try un-eroded mask with lower threshold
+    if points is None and clean_mask is not None:
+        un_eroded_roi = np.zeros((height, width), dtype=np.uint8)
+        un_eroded_roi[clean_mask > 0] = 255
         points = cv2.goodFeaturesToTrack(
-            gray, maxCorners=max_corners, qualityLevel=0.01,
-            minDistance=4, mask=search_roi
+            gray, maxCorners=max_corners, qualityLevel=0.005,
+            minDistance=3, mask=un_eroded_roi
         )
 
-    # If still no corners found, place a small fallback grid inside the bbox
+    # Fallback: sample points strictly inside foreground pixels
     if points is None:
-        xs = np.linspace(x1 + (x2 - x1) * 0.25, x2 - (x2 - x1) * 0.25, 3)
-        ys = np.linspace(y1 + (y2 - y1) * 0.25, y2 - (y2 - y1) * 0.25, 3)
-        grid_x, grid_y = np.meshgrid(xs, ys)
-        points = np.stack([grid_x.ravel(), grid_y.ravel()], axis=-1).reshape(-1, 1, 2).astype(np.float32)
+        foreground_indices = np.argwhere(search_roi > 0)
+        if len(foreground_indices) > 0:
+            step = max(1, len(foreground_indices) // min(max_corners, 16))
+            chosen = foreground_indices[::step][:max_corners]
+            pts = np.stack([chosen[:, 1], chosen[:, 0]], axis=-1).reshape(-1, 1, 2)
+            points = pts.astype(np.float32)
+        else:
+            xs = np.linspace(x1 + (x2 - x1) * 0.3, x2 - (x2 - x1) * 0.3, 3)
+            ys = np.linspace(y1 + (y2 - y1) * 0.3, y2 - (y2 - y1) * 0.3, 3)
+            grid_x, grid_y = np.meshgrid(xs, ys)
+            points = np.stack([grid_x.ravel(), grid_y.ravel()], axis=-1).reshape(-1, 1, 2).astype(np.float32)
 
     return np.ascontiguousarray(points, dtype=np.float32)
 
 
 def track_optical_flow(prev_gray: np.ndarray, curr_gray: np.ndarray,
-                       points: np.ndarray | None) -> tuple[float, float, np.ndarray | None]:
-    """Calculate median (dx, dy) displacement between consecutive grayscale frames."""
+                       points: np.ndarray | None,
+                       win_size: tuple[int, int] = (15, 15)) -> tuple[float, float, np.ndarray | None]:
+    """Calculate median (dx, dy) displacement between consecutive grayscale frames using LK optical flow."""
     if points is None or len(points) == 0:
         return 0.0, 0.0, None
 
@@ -97,7 +125,7 @@ def track_optical_flow(prev_gray: np.ndarray, curr_gray: np.ndarray,
     next_pts = np.empty_like(pts)
     next_pts, status, _ = cv2.calcOpticalFlowPyrLK(
         prev_gray, curr_gray, pts, next_pts,
-        winSize=(21, 21), maxLevel=3,
+        winSize=win_size, maxLevel=3,
         criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 30, 0.01)
     )
 
