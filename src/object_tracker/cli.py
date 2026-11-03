@@ -11,7 +11,10 @@ def main() -> None:
     parser.add_argument("--video", required=True, help="Input MP4 or MOV")
     parser.add_argument("--query", required=True, help="Natural-language object description")
     parser.add_argument("--device", choices=["auto", "mps", "cpu"], default="auto")
-    parser.add_argument("--confidence", type=float, default=0.25)
+    parser.add_argument("--acquire-confidence", type=float, default=0.25,
+                        help="Confidence threshold to acquire target (default: 0.25)")
+    parser.add_argument("--maintain-confidence", type=float, default=0.10,
+                        help="Confidence threshold to maintain target once locked (default: 0.10)")
     parser.add_argument("--model", default=DEFAULT_MODEL,
                         help="Text-prompted YOLOE checkpoint or local weights path. "
                              f"Built-in options: {', '.join(MODEL_OPTIONS)} (default: {DEFAULT_MODEL})")
@@ -29,8 +32,10 @@ def main() -> None:
 
     try:
         result, paths = run_tracking(args.video, args.query, args.output_dir,
-                                     args.model, args.confidence, args.device, args.show,
+                                     args.model, args.device, args.show,
                                      max_fps=args.max_fps, max_res=args.max_res,
+                                     acquire_confidence=args.acquire_confidence, 
+                                     maintain_confidence=args.maintain_confidence,
                                      detect_interval=args.detect_interval)
     except (ValueError, FileNotFoundError, RuntimeError, ConnectionError) as exc:
         parser.exit(1, f"Error: {exc}\n")

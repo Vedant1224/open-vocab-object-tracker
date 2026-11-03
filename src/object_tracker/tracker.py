@@ -13,7 +13,8 @@ log = logging.getLogger(__name__)
 
 def select_target(detections: list[Detection], target_id: int | None,
                   previous_box: tuple[float, float, float, float] | None,
-                  missed_frames: int = 0) -> Detection | None:
+                  missed_frames: int = 0,
+                  acquire_confidence: float | None = None) -> Detection | None:
     if not detections:
         return None
 
@@ -23,7 +24,10 @@ def select_target(detections: list[Detection], target_id: int | None,
             return exact
 
     if previous_box is None:
-        return max(detections, key=lambda d: d.confidence) if target_id is None else None
+        if target_id is not None:
+            return None
+        candidates = [d for d in detections if acquire_confidence is None or d.confidence >= acquire_confidence]
+        return max(candidates, key=lambda d: d.confidence) if candidates else None
 
     # This is local association over a short gap, not appearance re-identification.
     if missed_frames > 2:

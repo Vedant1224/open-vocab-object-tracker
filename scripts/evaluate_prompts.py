@@ -13,7 +13,10 @@ def main() -> None:
     parser.add_argument("--video", required=True)
     parser.add_argument("--queries", nargs="+", required=True,
                         help='Quote each prompt, e.g. --queries "construction worker" person')
-    parser.add_argument("--confidence", type=float, default=0.25)
+    parser.add_argument("--acquire-confidence", type=float, default=0.25,
+                        help="Acquisition confidence threshold (default: 0.25)")
+    parser.add_argument("--maintain-confidence", type=float, default=0.10,
+                        help="Retention confidence threshold (default: 0.10)")
     parser.add_argument("--device", choices=["auto", "mps", "cpu"], default="auto")
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--output-dir", default="data/output")
@@ -24,8 +27,10 @@ def main() -> None:
 
     rows = []
     for query in args.queries:
-        result, _ = run_tracking(args.video, query, args.output_dir, args.model,
-                                 args.confidence, args.device)
+        result, _ = run_tracking(args.video, query, output_dir=args.output_dir,
+                                 checkpoint=args.model, device=args.device,
+                                 acquire_confidence=args.acquire_confidence,
+                                 maintain_confidence=args.maintain_confidence)
         row = summarize(result)
         rows.append(row)
 

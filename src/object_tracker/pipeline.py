@@ -47,10 +47,10 @@ def output_paths(video: Path, query: str, output_dir: Path) -> dict[str, Path]:
 
 
 def run_tracking(video: str | Path, query: str, output_dir: str | Path = "data/output",
-                 checkpoint: str = DEFAULT_MODEL, confidence: float = 0.25,
+                 checkpoint: str = DEFAULT_MODEL,
                  device: str = "auto", show: bool = False,
-                 max_fps: float | None = None,
-                 max_res: int | None = None,
+                 max_fps: float | None = None, max_res: int | None = None,
+                 acquire_confidence: float = 0.25, maintain_confidence: float | None = 0.10,
                  detect_interval: int = 1) -> tuple[TrackingResult, dict[str, Path]]:
     query = query.strip()
     if not query:
@@ -59,8 +59,11 @@ def run_tracking(video: str | Path, query: str, output_dir: str | Path = "data/o
     if checkpoint.endswith("-pf.pt"):
         raise ValueError("Prompt-free YOLOE weights do not support text queries; choose a -seg.pt model")
 
-    if not 0 < confidence < 1:
-        raise ValueError("Confidence must be between 0 and 1")
+    if not 0 < acquire_confidence < 1:
+        raise ValueError("Acquire confidence must be between 0 and 1")
+
+    if maintain_confidence is not None and not 0 < maintain_confidence < 1:
+        raise ValueError("Maintain confidence must be between 0 and 1")
 
     if not Path(video).is_file():
         raise FileNotFoundError(f"Video does not exist: {video}")
@@ -68,25 +71,26 @@ def run_tracking(video: str | Path, query: str, output_dir: str | Path = "data/o
     chosen = choose_device(device)
     started = time.perf_counter()
     try:
-        result, paths = _run_once(Path(video), query, Path(output_dir), checkpoint, confidence, chosen, show,
-                                  max_fps, max_res, detect_interval)
+        result, paths = _run_once(Path(video), query, Path(output_dir), checkpoint, chosen, show,
+                                  max_fps, max_res, acquire_confidence, maintain_confidence, detect_interval)
     except Exception as exc:
         if chosen != "mps" or not is_mps_failure(exc):
             raise
 
         log.warning("MPS inference failed (%s); restarting video on CPU", exc)
-        result, paths = _run_once(Path(video), query, Path(output_dir), checkpoint, confidence, "cpu", show,
-                                  max_fps, max_res, detect_interval)
+        result, paths = _run_once(Path(video), query, Path(output_dir), checkpoint, "cpu", show,
+                                  max_fps, max_res, acquire_confidence, maintain_confidence, detect_interval)
 
     result.runtime_seconds = time.perf_counter() - started
     save_json(result, paths["json"])
     return result, paths
 
 
-def _run_once(video: Path, query: str, output_dir: Path, checkpoint: str,
-              confidence: float, device: str, show: bool,
-              max_fps: float | None = None,
-              max_res: int | None = None,
+def _run_once(video: Path, query: str, output_dir: Path,
+              checkpoint: str,
+              device: str, show: bool,
+              max_fps: float | None = None, max_res: int | None = None,
+              acquire_confidence: float = 0.25, maintain_confidence: float | None = 0.10,
               detect_interval: int = 1) -> tuple[TrackingResult, dict[str, Path]]:
     output_dir.mkdir(parents=True, exist_ok=True)
     paths = output_paths(video, query, output_dir)
@@ -138,11 +142,13 @@ def _run_once(video: Path, query: str, output_dir: Path, checkpoint: str,
             should_detect = (stride <= 1) or (result.total_frames % stride == 0)
 
             if should_detect:
-                detections = track_frame(model, frame, device, confidence)
+                detect_conf = min(acquire_confidence, maintain_confidence) if maintain_confidence is not None else acquire_confidence
+                detections = track_frame(model, frame, device, detect_conf)
                 missed_frames = (result.total_frames - result.observations[-1].frame_index - 1
                                  if result.observations else 0)
 
-                target = select_target(detections, target_id, previous_box, missed_frames)
+                target = select_target(detections, target_id, previous_box, missed_frames,
+                                       acquire_confidence=acquire_confidence)
                 if target is not None:
                     if target.track_id is not None and target.track_id != target_id:
                         if target_id is not None:
@@ -170,6 +176,8 @@ def _run_once(video: Path, query: str, output_dir: Path, checkpoint: str,
                     if missed_frames > (2 * stride):
                         last_target = None
                         track_points = None
+                        target_id = None
+                        previous_box = None
             else:
                 if last_target is not None and prev_gray is not None:
                     dx, dy, track_points = track_optical_flow(prev_gray, curr_gray, track_points)

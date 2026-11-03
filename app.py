@@ -9,9 +9,12 @@ from object_tracker import DEFAULT_MODEL, MODEL_OPTIONS, run_tracking
 
 
 st.title("Open-Vocabulary Object Search")
+
 upload = st.file_uploader("Upload Video", type=["mp4", "mov"])
 query = st.text_input("Object to find", placeholder="e.g. person, excavator, safety helmet")
+
 col1, col2 = st.columns(2)
+
 with col1:
     default_checkpoint = "yoloe-26n-seg.pt" if "yoloe-26n-seg.pt" in MODEL_OPTIONS else DEFAULT_MODEL
     model = st.selectbox("Detection model", options=list(MODEL_OPTIONS),
@@ -30,6 +33,14 @@ with col4:
     max_res = st.number_input("Max resolution height (px)", min_value=240, max_value=2160, value=720, step=120,
                               help="Resize input video if height exceeds this value, preserving aspect ratio.")
 
+col5, col6 = st.columns(2)
+with col5:
+    acquire_confidence = st.slider("Acquisition confidence", min_value=0.05, max_value=0.95, value=0.25, step=0.01,
+                           help="Confidence required to initially acquire targets.")
+with col6:
+    maintain_confidence = st.slider("Retention confidence", min_value=0.01, max_value=0.50, value=0.10, step=0.01,
+                                    help="Confidence threshold to maintain the target once locked.")
+
 if st.button("Track Object", type="primary"):
     if upload is None:
         st.error("Upload an MP4 or MOV video first.")
@@ -39,16 +50,21 @@ if st.button("Track Object", type="primary"):
         source = Path("data/input") / f"upload_{uuid4().hex[:8]}{Path(upload.name).suffix.lower()}"
         source.parent.mkdir(parents=True, exist_ok=True)
         source.write_bytes(upload.getbuffer())
+        
         try:
             with st.spinner("Segmenting and tracking video locally…"):
                 result, paths = run_tracking(source, query, checkpoint=model,
+                                             acquire_confidence=float(acquire_confidence),
+                                             maintain_confidence=float(maintain_confidence),
                                              max_fps=float(max_fps), max_res=int(max_res),
                                              detect_interval=int(detect_interval))
+            
             st.video(str(paths["video"]))
             observed = result.frames_observed
             rate = 100 * observed / result.total_frames if result.total_frames else 0
             st.metric("Frames observed", f"{observed}/{result.total_frames}", f"{rate:.1f}%")
             st.caption(f"Model: {model} · Device: {result.device} · FPS: {result.fps:.1f} · Runtime: {result.runtime_seconds:.1f} s")
+            
             if observed:
                 st.metric("Last seen", f"{result.last_seen_timestamp:.2f} s (frame {result.last_seen_frame})")
                 st.image(str(paths["image"]), caption="Last observed frame")
@@ -58,7 +74,9 @@ if st.button("Track Object", type="primary"):
                 st.scatter_chart(points, x="x", y="y")
             else:
                 st.warning(f'No detections found for "{query}". Try a broader description or lower confidence.')
+            
             st.download_button("Download tracking JSON", paths["json"].read_bytes(),
                                file_name=paths["json"].name, mime="application/json")
+        
         except Exception as exc:
             st.error(f"Tracking failed: {exc}")
