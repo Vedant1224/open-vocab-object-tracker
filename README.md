@@ -32,7 +32,7 @@ data/output/webcam_sample_person_last_seen.jpg
 data/output/webcam_sample_person_tracking.json
 ```
 
-If there are no observations, the app still writes an annotated video and JSON, but does not create a last-seen image. JSON contains observed positions only. The highest-confidence detection selects the initial target. Its track ID then takes priority; after a brief gap, the tracker can reconnect a detection with strong bounding-box overlap. This is short-gap association, not appearance re-identification.
+If there are no observations, the app still writes an annotated video and JSON, but does not create a last-seen image. JSON contains observed positions only. Target acquisition requires a higher confidence threshold (`--acquire-confidence 0.25` by default) to lock onto the initial target. Once locked, dual-threshold detection uses a lower retention threshold (`--maintain-confidence 0.10` by default) to hold onto the target through brief occlusions, shadows, or viewpoint changes. After a brief gap, the tracker can reconnect a detection with strong bounding-box overlap. Intermediate frames between YOLOE detections are tracked using Lucas-Kanade optical flow.
 
 ## Choose a model
 
@@ -55,7 +55,7 @@ python -m object_tracker --video data/input/worksite.mp4 --query "person" --mode
 
 The `n/s/m/l/x` choice changes model size and may improve visual detection, at a cost in memory and runtime. It is not a switch to a more capable language model. The 11s family uses a different text encoder; compare it on your own clips before assuming it understands a description better. A local text-prompted YOLOE checkpoint path can also be supplied to `--model`. Prompt-free (`-pf`) weights are incompatible with this app's text-query path. See the [official YOLOE model list](https://docs.ultralytics.com/models/yoloe/) for checkpoint details.
 
-Other options include `--confidence 0.25`, `--device auto`, `--device cpu`, `--output-dir`, and `--show`.
+Other options include `--acquire-confidence 0.25`, `--maintain-confidence 0.10`, `--detect-interval 3`, `--max-fps 30.0`, `--max-res 720`, `--device auto`, `--device cpu`, `--output-dir`, and `--show`.
 
 ## Compare prompts
 
@@ -74,7 +74,7 @@ The comparison reports model outputs, not ground-truth accuracy. Broader descrip
 streamlit run app.py
 ```
 
-Upload a video, enter an object description, select a detection model, and click **Track Object**. The UI uses the same pipeline as the CLI.
+Upload a video, enter an object description, select a detection model, optionally adjust acquisition/retention confidence sliders or resolution/framerate limits, and click **Track Object**. The UI uses the same pipeline as the CLI.
 
 ## Tests and limitations
 
