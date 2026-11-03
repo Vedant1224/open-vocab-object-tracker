@@ -64,7 +64,7 @@ def test_mps_failure_restarts_on_cpu(tmp_path, monkeypatch):
     devices = []
 
     def fake_run(*args):
-        device = args[5]
+        device = args[4]
         devices.append(device)
         if device == "mps":
             raise RuntimeError("MPS operation unsupported")
@@ -84,7 +84,7 @@ def test_default_model_is_selectable_and_used(tmp_path, monkeypatch):
     source.touch()
     checkpoints = []
 
-    def fake_run(video, query, output_dir, checkpoint, confidence, device, show, *args):
+    def fake_run(video, query, output_dir, checkpoint, device, show, *args, **kwargs):
         checkpoints.append(checkpoint)
         return TrackingResult(query, str(video), 30, device=device), {
             "json": tmp_path / "result.json"}
@@ -249,3 +249,53 @@ def test_pipeline_fps_and_resolution_capping(tmp_path, monkeypatch):
     assert result.fps == 30.0
     assert result.total_frames == 3
 
+
+def test_dual_threshold_target_selection():
+    # 1. Unlocked target: candidate with 0.18 is below acquisition threshold (0.25)
+    sub_candidate = Detection((10, 10, 30, 30), 0.18, 1)
+    assert select_target([sub_candidate], None, None, acquire_confidence=0.25) is None
+
+    # 2. Strong candidate with 0.35 is acquired
+    strong_candidate = Detection((10, 10, 30, 30), 0.35, 1)
+    assert select_target([strong_candidate], None, None, acquire_confidence=0.25) is strong_candidate
+
+    # 3. Once locked on track_id=1, subsequent dip to 0.14 is maintained
+    dipped_detection = Detection((12, 12, 32, 32), 0.14, 1)
+    assert select_target([dipped_detection], 1, strong_candidate.bbox_xyxy,
+                         acquire_confidence=0.25) is dipped_detection
+
+
+def test_pipeline_dual_threshold_integration(tmp_path, monkeypatch):
+    video = tmp_path / "clip_dual_threshold.mp4"
+    fourcc = getattr(cv2, "VideoWriter_fourcc", None) or getattr(cv2.VideoWriter, "fourcc", None)
+    writer = cv2.VideoWriter(str(video), fourcc(*"mp4v") if fourcc else 0, 10, (64, 64))
+    assert writer.isOpened()
+    for _ in range(2):
+        writer.write(np.zeros((64, 64, 3), dtype=np.uint8))
+    writer.release()
+
+    # Frame 0: acquired at 0.30
+    # Frame 1: maintained at 0.14 (below 0.25 acquire threshold, but above 0.10 maintain threshold)
+    frames_dets = iter([
+        [Detection((10.0, 10.0, 30.0, 30.0), 0.30, 1)],
+        [Detection((12.0, 12.0, 32.0, 32.0), 0.14, 1)],
+    ])
+
+    called_confs = []
+    def fake_track(model, frame, device, conf):
+        called_confs.append(conf)
+        return next(frames_dets)
+
+    monkeypatch.setattr(pipeline, "load_model", lambda *args: object())
+    monkeypatch.setattr(pipeline, "track_frame", fake_track)
+    monkeypatch.setattr(pipeline, "choose_device", lambda requested: "cpu")
+
+    result, paths = pipeline.run_tracking(video, "construction worker", output_dir=tmp_path / "out",
+                                          acquire_confidence=0.25, maintain_confidence=0.10, detect_interval=1)
+
+    # Model was polled at maintain_confidence floor (0.10)
+    assert called_confs == [0.10, 0.10]
+    # Both frames observed!
+    assert [o.frame_index for o in result.observations] == [0, 1]
+    assert result.observations[0].confidence == 0.30
+    assert result.observations[1].confidence == 0.14
