@@ -35,6 +35,7 @@ class TrackingResult:
     device: str = "cpu"
     id_reassignments: int = 0
     model_checkpoint: str = ""
+    ensemble: bool = True
 
     @property
     def frames_observed(self) -> int:

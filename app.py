@@ -41,6 +41,9 @@ with col6:
     maintain_confidence = st.slider("Retention confidence", min_value=0.01, max_value=0.50, value=0.10, step=0.01,
                                     help="Confidence threshold to maintain the target once locked.")
 
+ensemble = st.checkbox("Prompt ensembling", value=True,
+                       help="Averages detection-oriented prompt templates at load time to boost confidence on fine-grained descriptions, with base COCO categories automatically preserved.")
+
 if st.button("Track Object", type="primary"):
     if upload is None:
         st.error("Upload an MP4 or MOV video first.")
@@ -57,7 +60,8 @@ if st.button("Track Object", type="primary"):
                                              acquire_confidence=float(acquire_confidence),
                                              maintain_confidence=float(maintain_confidence),
                                              max_fps=float(max_fps), max_res=int(max_res),
-                                             detect_interval=int(detect_interval))
+                                             detect_interval=int(detect_interval),
+                                             ensemble=bool(ensemble))
             
             st.video(str(paths["video"]))
             observed = result.frames_observed

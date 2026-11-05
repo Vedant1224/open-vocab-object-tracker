@@ -21,11 +21,19 @@ MODEL_OPTIONS = {
 }
 
 
-def load_model(checkpoint: str, query: str):
+def load_model(checkpoint: str, query: str, ensemble: bool = True):
     from ultralytics import YOLOE
+    from .prompt_ensemble import compute_prototype_embedding, generate_prompts, is_base_category
 
     model = YOLOE(checkpoint)
-    model.set_classes([query])
+
+    if ensemble and not is_base_category(query):
+        prompts = generate_prompts(query)
+        prototype_embedding = compute_prototype_embedding(model, prompts)
+        model.set_classes([query], prototype_embedding)
+    else:
+        model.set_classes([query])
+
     return model
 
 

@@ -51,7 +51,8 @@ def run_tracking(video: str | Path, query: str, output_dir: str | Path = "data/o
                  device: str = "auto", show: bool = False,
                  max_fps: float | None = None, max_res: int | None = None,
                  acquire_confidence: float = 0.25, maintain_confidence: float | None = 0.10,
-                 detect_interval: int = 1) -> tuple[TrackingResult, dict[str, Path]]:
+                 detect_interval: int = 1,
+                 ensemble: bool = True) -> tuple[TrackingResult, dict[str, Path]]:
     query = query.strip()
     if not query:
         raise ValueError("Query cannot be empty")
@@ -72,14 +73,16 @@ def run_tracking(video: str | Path, query: str, output_dir: str | Path = "data/o
     started = time.perf_counter()
     try:
         result, paths = _run_once(Path(video), query, Path(output_dir), checkpoint, chosen, show,
-                                  max_fps, max_res, acquire_confidence, maintain_confidence, detect_interval)
+                                  max_fps, max_res, acquire_confidence, maintain_confidence, detect_interval,
+                                  ensemble)
     except Exception as exc:
         if chosen != "mps" or not is_mps_failure(exc):
             raise
 
         log.warning("MPS inference failed (%s); restarting video on CPU", exc)
         result, paths = _run_once(Path(video), query, Path(output_dir), checkpoint, "cpu", show,
-                                  max_fps, max_res, acquire_confidence, maintain_confidence, detect_interval)
+                                  max_fps, max_res, acquire_confidence, maintain_confidence, detect_interval,
+                                  ensemble)
 
     result.runtime_seconds = time.perf_counter() - started
     save_json(result, paths["json"])
@@ -91,10 +94,11 @@ def _run_once(video: Path, query: str, output_dir: Path,
               device: str, show: bool,
               max_fps: float | None = None, max_res: int | None = None,
               acquire_confidence: float = 0.25, maintain_confidence: float | None = 0.10,
-              detect_interval: int = 1) -> tuple[TrackingResult, dict[str, Path]]:
+              detect_interval: int = 1,
+              ensemble: bool = True) -> tuple[TrackingResult, dict[str, Path]]:
     output_dir.mkdir(parents=True, exist_ok=True)
     paths = output_paths(video, query, output_dir)
-    model = load_model(checkpoint, query)
+    model = load_model(checkpoint, query, ensemble)
     capture = open_video(video)
 
     raw_fps = safe_fps(capture.get(cv2.CAP_PROP_FPS))
@@ -106,7 +110,8 @@ def _run_once(video: Path, query: str, output_dir: Path,
     writer = make_writer(paths["video"], output_fps, (target_width, target_height))
 
     result = TrackingResult(query=query, source_video=str(video.resolve()), fps=output_fps,
-                            device=device, model_checkpoint=checkpoint)
+                            device=device, model_checkpoint=checkpoint,
+                            ensemble=ensemble)
     
     target_id = None
     previous_box = None

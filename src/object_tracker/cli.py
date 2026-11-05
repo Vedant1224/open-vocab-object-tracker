@@ -26,6 +26,8 @@ def main() -> None:
                         help="Cap max frame height in pixels, preserving aspect ratio (default: 720)")
     parser.add_argument("--detect-interval", type=int, default=3,
                         help="Run YOLOE segmentation every N frames; intermediate frames use optical flow tracking (default: 3)")
+    parser.add_argument("--no-ensemble", action="store_false", dest="ensemble", default=True,
+                        help="Disable prompt ensembling (pass bare query directly to detector)")
 
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
@@ -36,11 +38,13 @@ def main() -> None:
                                      max_fps=args.max_fps, max_res=args.max_res,
                                      acquire_confidence=args.acquire_confidence, 
                                      maintain_confidence=args.maintain_confidence,
-                                     detect_interval=args.detect_interval)
+                                     detect_interval=args.detect_interval,
+                                     ensemble=args.ensemble)
     except (ValueError, FileNotFoundError, RuntimeError, ConnectionError) as exc:
         parser.exit(1, f"Error: {exc}\n")
 
     print(f"QUERY: {result.query}\nMODEL: {args.model}\nDEVICE: {result.device}\n"
+          f"ENSEMBLE: {result.ensemble}\n"
           f"Frames processed: {result.total_frames}\n"
           f"Frames observed: {result.frames_observed}\n"
           f"Runtime: {result.runtime_seconds:.2f} seconds")

@@ -20,6 +20,8 @@ def main() -> None:
     parser.add_argument("--device", choices=["auto", "mps", "cpu"], default="auto")
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--output-dir", default="data/output")
+    parser.add_argument("--no-ensemble", action="store_false", dest="ensemble", default=True,
+                        help="Disable prompt ensembling (pass bare query directly to detector)")
 
     args = parser.parse_args()
     if len(set(args.queries)) != len(args.queries):
@@ -30,7 +32,8 @@ def main() -> None:
         result, _ = run_tracking(args.video, query, output_dir=args.output_dir,
                                  checkpoint=args.model, device=args.device,
                                  acquire_confidence=args.acquire_confidence,
-                                 maintain_confidence=args.maintain_confidence)
+                                 maintain_confidence=args.maintain_confidence,
+                                 ensemble=args.ensemble)
         row = summarize(result)
         rows.append(row)
 
@@ -39,7 +42,7 @@ def main() -> None:
 
     base = Path(args.output_dir) / f"{Path(args.video).stem}_prompt_comparison"
     save_comparison(rows, base.with_suffix(".csv"), base.with_suffix(".json"),
-                    str(Path(args.video).resolve()), args.model, args.confidence)
+                    str(Path(args.video).resolve()), args.model, args.acquire_confidence)
 
     print(f"Comparison CSV: {base.with_suffix('.csv')}")
     print(f"Comparison JSON: {base.with_suffix('.json')}")
