@@ -34,6 +34,8 @@ data/output/webcam_sample_person_tracking.json
 
 If there are no observations, the app still writes an annotated video and JSON, but does not create a last-seen image. JSON contains observed positions only. Target acquisition requires a higher confidence threshold (`--acquire-confidence 0.25` by default) to lock onto the initial target. Once locked, dual-threshold detection uses a lower retention threshold (`--maintain-confidence 0.10` by default) to hold onto the target through brief occlusions, shadows, or viewpoint changes. After a brief gap, the tracker can reconnect a detection with strong bounding-box overlap. Intermediate frames between YOLOE detections are tracked using Lucas-Kanade optical flow.
 
+Prompt ensembling via text-embedding averaging fills templates with the supplied query term, averaging their embeddings into a prototype vector at load time. This is enabled by default but disabled for queries recognized as base COCO classes. Pass `--no-ensemble` in the CLI or uncheck the toggle in the UI to instead use raw query strings directly.
+
 ## Choose a model
 
 The default is **YOLOE-26s**, a balanced choice. Select a checkpoint in the Streamlit app or pass `--model` in the CLI:
@@ -55,7 +57,7 @@ python -m object_tracker --video data/input/worksite.mp4 --query "person" --mode
 
 The `n/s/m/l/x` choice changes model size and may improve visual detection, at a cost in memory and runtime. It is not a switch to a more capable language model. The 11s family uses a different text encoder; compare it on your own clips before assuming it understands a description better. A local text-prompted YOLOE checkpoint path can also be supplied to `--model`. Prompt-free (`-pf`) weights are incompatible with this app's text-query path. See the [official YOLOE model list](https://docs.ultralytics.com/models/yoloe/) for checkpoint details.
 
-Other options include `--acquire-confidence 0.25`, `--maintain-confidence 0.10`, `--detect-interval 3`, `--max-fps 30.0`, `--max-res 720`, `--device auto`, `--device cpu`, `--output-dir`, and `--show`.
+Other options include `--acquire-confidence 0.25`, `--maintain-confidence 0.10`, `--detect-interval 3`, `--max-fps 30.0`, `--max-res 720`, `--no-ensemble`, `--device auto`, `--device cpu`, `--output-dir`, and `--show`.
 
 ## Compare prompts
 
