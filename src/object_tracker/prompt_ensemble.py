@@ -35,6 +35,8 @@ def is_base_category(query: str) -> bool:
 
 def format_article(word: str) -> str:
     """Return 'an' if the word begins with a vowel sound, else 'a'."""
+    # Note: This is not correct for all queries (e.g. "a user"), but cosine
+    # similarity is robust to the article.
     first = word.strip().lower()[:1]
     return "an" if first in {"a", "e", "i", "o", "u"} else "a"
 
