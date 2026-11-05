@@ -299,3 +299,118 @@ def test_pipeline_dual_threshold_integration(tmp_path, monkeypatch):
     assert [o.frame_index for o in result.observations] == [0, 1]
     assert result.observations[0].confidence == 0.30
     assert result.observations[1].confidence == 0.14
+
+
+def test_format_article():
+    from object_tracker.prompt_ensemble import format_article
+
+    assert format_article("excavator") == "an"
+    assert format_article("apple") == "an"
+    assert format_article("umbrella") == "an"
+    assert format_article(" construction worker ") == "a"
+    assert format_article("hard hat") == "a"
+    assert format_article("Person") == "a"
+
+
+def test_generate_prompts():
+    from object_tracker.prompt_ensemble import generate_prompts
+
+    detection_prompts = generate_prompts("excavator")
+    assert len(detection_prompts) == 5
+    assert "a cropped photo of an excavator" in detection_prompts
+    assert "a photo of the excavator" in detection_prompts
+
+    custom_prompts = generate_prompts("construction worker", templates=["the {query}"])
+    assert custom_prompts == ["the construction worker"]
+
+
+def test_is_base_category():
+    from object_tracker.prompt_ensemble import is_base_category
+
+    assert is_base_category("person") is True
+    assert is_base_category("Person") is True
+    assert is_base_category(" car ") is True
+    assert is_base_category("construction worker") is False
+    assert is_base_category("safety vest") is False
+    assert is_base_category("excavator") is False
+
+
+def test_compute_prototype_embedding():
+    import pytest
+    import torch
+    from object_tracker.prompt_ensemble import compute_prototype_embedding
+
+    class DummyModel:
+        def get_text_pe(self, prompts):
+            t = torch.tensor([[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]]], dtype=torch.float32)
+            return t
+
+    dummy = DummyModel()
+    pe = compute_prototype_embedding(dummy, ["p1", "p2"])
+    assert pe.shape == (1, 1, 4)
+    assert torch.isclose(pe.norm(dim=-1), torch.tensor([[1.0]]), atol=1e-5)
+
+    with pytest.raises(ValueError):
+        compute_prototype_embedding(dummy, [])
+
+
+def test_load_model_ensemble_modes(monkeypatch):
+    import sys
+    import types
+    import torch
+    from object_tracker.detector import load_model
+
+    calls = []
+
+    class MockYOLOE:
+        def __init__(self, checkpoint):
+            self.checkpoint = checkpoint
+
+        def get_text_pe(self, prompts):
+            calls.append(("get_text_pe", prompts))
+            return torch.ones((1, len(prompts), 512), dtype=torch.float32)
+
+        def set_classes(self, classes, embeddings=None):
+            calls.append(("set_classes", classes, embeddings is not None))
+
+    fake_ultralytics = types.ModuleType("ultralytics")
+    setattr(fake_ultralytics, "YOLOE", MockYOLOE)
+    monkeypatch.setitem(sys.modules, "ultralytics", fake_ultralytics)
+
+    # 1. Open-vocab term with ensemble=True -> should ensemble
+    calls.clear()
+    load_model("yoloe-26s-seg.pt", "construction worker", ensemble=True)
+    assert any(c[0] == "get_text_pe" for c in calls)
+    assert calls[-1] == ("set_classes", ["construction worker"], True)
+
+    # 2. Base COCO term with ensemble=True -> should NOT ensemble (safeguard)
+    calls.clear()
+    load_model("yoloe-26s-seg.pt", "person", ensemble=True)
+    assert not any(c[0] == "get_text_pe" for c in calls)
+    assert calls[-1] == ("set_classes", ["person"], False)
+
+    # 3. Open-vocab term with ensemble=False -> should NOT ensemble
+    calls.clear()
+    load_model("yoloe-26s-seg.pt", "construction worker", ensemble=False)
+    assert not any(c[0] == "get_text_pe" for c in calls)
+    assert calls[-1] == ("set_classes", ["construction worker"], False)
+
+
+def test_pipeline_ensemble_metadata(tmp_path, monkeypatch):
+    video = tmp_path / "clip_ensemble.mp4"
+    fourcc = getattr(cv2, "VideoWriter_fourcc", None) or getattr(cv2.VideoWriter, "fourcc", None)
+    writer = cv2.VideoWriter(str(video), fourcc(*"mp4v") if fourcc else 0, 10, (64, 64))
+    assert writer.isOpened()
+    for _ in range(2):
+        writer.write(np.zeros((64, 64, 3), dtype=np.uint8))
+    writer.release()
+
+    monkeypatch.setattr(pipeline, "load_model", lambda *args: object())
+    monkeypatch.setattr(pipeline, "track_frame", lambda *args: [])
+    monkeypatch.setattr(pipeline, "choose_device", lambda requested: "cpu")
+
+    result, paths = pipeline.run_tracking(video, "construction worker", output_dir=tmp_path / "out",
+                                          ensemble=True)
+    assert result.ensemble is True
+    data = json.loads(paths["json"].read_text())
+    assert data["ensemble"] is True

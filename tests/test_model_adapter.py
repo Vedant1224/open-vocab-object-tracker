@@ -36,5 +36,6 @@ def test_mask_polygon_uses_original_frame_coordinates():
     detections = extract_detections(SimpleNamespace(boxes=Boxes(), masks=masks), (100, 100))
     assert len(detections) == 1
     assert detections[0].track_id == 7
+    assert detections[0].mask is not None
     assert detections[0].mask.shape == (100, 100)
     assert mask_centroid(detections[0].mask) == (20, 40)
