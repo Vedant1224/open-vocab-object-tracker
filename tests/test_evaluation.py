@@ -32,3 +32,15 @@ def test_comparison_writes_csv_and_json(tmp_path):
     with csv_path.open(newline="") as handle:
         assert list(csv.DictReader(handle))[0]["query"] == "person"
     assert json.loads(json_path.read_text())["queries"][0]["observed_frames"] == 0
+
+
+def test_summary_keeps_estimates_out_of_detector_confidence():
+    result = TrackingResult("person", "clip.mp4", 5, total_frames=3)
+    result.observations = [observation(0, .8),
+                           ObjectObservation(1, .2, 1, .8, (0, 0, 5, 5), (2.5, 2.5),
+                                             source="optical_flow")]
+    row = summarize(result)
+    assert row["observed_frames"] == 2
+    assert row["confirmed_frames"] == 1
+    assert row["estimated_frames"] == 1
+    assert row["mean_confidence"] == .8

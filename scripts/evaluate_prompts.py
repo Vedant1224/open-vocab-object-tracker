@@ -5,6 +5,7 @@ from pathlib import Path
 
 from object_tracker import DEFAULT_MODEL, run_tracking
 from object_tracker.evaluation import save_comparison, summarize
+from object_tracker.pipeline import DEFAULT_DETECT_INTERVAL, DEFAULT_MAX_FPS, DEFAULT_MAX_RES
 
 
 def main() -> None:
@@ -20,6 +21,9 @@ def main() -> None:
     parser.add_argument("--device", choices=["auto", "mps", "cpu"], default="auto")
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--output-dir", default="data/output")
+    parser.add_argument("--detect-interval", type=int, default=DEFAULT_DETECT_INTERVAL)
+    parser.add_argument("--max-fps", type=float, default=DEFAULT_MAX_FPS)
+    parser.add_argument("--max-res", type=int, default=DEFAULT_MAX_RES)
     parser.add_argument("--no-ensemble", action="store_false", dest="ensemble", default=True,
                         help="Disable prompt ensembling (pass bare query directly to detector)")
 
@@ -33,7 +37,8 @@ def main() -> None:
                                  checkpoint=args.model, device=args.device,
                                  acquire_confidence=args.acquire_confidence,
                                  maintain_confidence=args.maintain_confidence,
-                                 ensemble=args.ensemble)
+                                 ensemble=args.ensemble, detect_interval=args.detect_interval,
+                                 max_fps=args.max_fps, max_res=args.max_res)
         row = summarize(result)
         rows.append(row)
 

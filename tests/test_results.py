@@ -12,6 +12,26 @@ from object_tracker.types import Detection, ObjectObservation, TrackingResult
 from object_tracker.utils import add_observation, save_json
 
 
+class ArrayTensor:
+    """Minimal tensor interface for testing prompt averaging without model imports."""
+
+    def __init__(self, values):
+        self.values = np.asarray(values, dtype=np.float32)
+
+    @property
+    def shape(self):
+        return self.values.shape
+
+    def mean(self, dim, keepdim):
+        return ArrayTensor(self.values.mean(axis=dim, keepdims=keepdim))
+
+    def norm(self, dim, keepdim):
+        return ArrayTensor(np.linalg.norm(self.values, axis=dim, keepdims=keepdim))
+
+    def __truediv__(self, other):
+        return ArrayTensor(self.values / other.values)
+
+
 def test_target_selection():
     low = Detection((0, 0, 10, 10), 0.4, 1)
     high = Detection((20, 20, 30, 30), 0.9, 2)
@@ -113,7 +133,8 @@ def test_pipeline_rebinds_only_to_observed_short_gap_detection(tmp_path, monkeyp
     monkeypatch.setattr(pipeline, "load_model", lambda *args: object())
     monkeypatch.setattr(pipeline, "track_frame", lambda *args: next(observations))
     monkeypatch.setattr(pipeline, "choose_device", lambda requested: "cpu")
-    result, paths = pipeline.run_tracking(video, "person", output_dir=tmp_path / "out")
+    result, paths = pipeline.run_tracking(video, "person", output_dir=tmp_path / "out",
+                                          detect_interval=1)
     assert [o.frame_index for o in result.observations] == [0, 2]
     assert [o.track_id for o in result.observations] == [1, 2]
     assert result.id_reassignments == 1
@@ -222,12 +243,16 @@ def test_pipeline_detect_interval_and_optical_flow(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "load_model", lambda *args: object())
     monkeypatch.setattr(pipeline, "track_frame", fake_track_frame)
     monkeypatch.setattr(pipeline, "choose_device", lambda requested: "cpu")
+    monkeypatch.setattr(pipeline, "track_optical_flow",
+                        lambda prev, curr, points: (0.0, 0.0, points))
 
     result, paths = pipeline.run_tracking(video, "person", output_dir=tmp_path / "out",
                                           detect_interval=3)
     assert len(calls) == 1
     assert [o.frame_index for o in result.observations] == [0, 1, 2]
     assert [o.track_id for o in result.observations] == [1, 1, 1]
+    assert [o.source for o in result.observations] == ["detector", "optical_flow", "optical_flow"]
+    assert result.last_seen_frame == 0
 
 
 def test_pipeline_fps_and_resolution_capping(tmp_path, monkeypatch):
@@ -337,18 +362,16 @@ def test_is_base_category():
 
 def test_compute_prototype_embedding():
     import pytest
-    import torch
     from object_tracker.prompt_ensemble import compute_prototype_embedding
 
     class DummyModel:
         def get_text_pe(self, prompts):
-            t = torch.tensor([[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]]], dtype=torch.float32)
-            return t
+            return ArrayTensor([[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]]])
 
     dummy = DummyModel()
     pe = compute_prototype_embedding(dummy, ["p1", "p2"])
     assert pe.shape == (1, 1, 4)
-    assert torch.isclose(pe.norm(dim=-1), torch.tensor([[1.0]]), atol=1e-5)
+    np.testing.assert_allclose(pe.norm(dim=-1, keepdim=False).values, [[1.0]], atol=1e-5)
 
     with pytest.raises(ValueError):
         compute_prototype_embedding(dummy, [])
@@ -357,7 +380,6 @@ def test_compute_prototype_embedding():
 def test_load_model_ensemble_modes(monkeypatch):
     import sys
     import types
-    import torch
     from object_tracker.detector import load_model
 
     calls = []
@@ -368,7 +390,7 @@ def test_load_model_ensemble_modes(monkeypatch):
 
         def get_text_pe(self, prompts):
             calls.append(("get_text_pe", prompts))
-            return torch.ones((1, len(prompts), 512), dtype=torch.float32)
+            return ArrayTensor(np.ones((1, len(prompts), 512), dtype=np.float32))
 
         def set_classes(self, classes, embeddings=None):
             calls.append(("set_classes", classes, embeddings is not None))

@@ -18,14 +18,17 @@ def longest_missing_run(result: TrackingResult) -> int:
 
 def summarize(result: TrackingResult) -> dict:
     observed = result.frames_observed
+    confirmed = [o for o in result.observations if o.source == "detector"]
     return {
         "query": result.query,
         "total_frames": result.total_frames,
         "observed_frames": observed,
+        "confirmed_frames": result.frames_confirmed,
+        "estimated_frames": result.frames_estimated,
         "coverage_percent": round(100 * observed / result.total_frames, 2)
         if result.total_frames else 0.0,
-        "mean_confidence": round(fmean(o.confidence for o in result.observations), 3)
-        if observed else None,
+        "mean_confidence": round(fmean(o.confidence for o in confirmed), 3)
+        if confirmed else None,
         "last_seen_frame": result.last_seen_frame,
         "last_seen_seconds": result.last_seen_timestamp,
         "longest_missing_run": longest_missing_run(result),

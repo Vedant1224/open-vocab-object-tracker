@@ -14,7 +14,8 @@ log = logging.getLogger(__name__)
 def select_target(detections: list[Detection], target_id: int | None,
                   previous_box: tuple[float, float, float, float] | None,
                   missed_frames: int = 0,
-                  acquire_confidence: float | None = None) -> Detection | None:
+                  acquire_confidence: float | None = None,
+                  max_gap_frames: int = 2) -> Detection | None:
     if not detections:
         return None
 
@@ -30,7 +31,7 @@ def select_target(detections: list[Detection], target_id: int | None,
         return max(candidates, key=lambda d: d.confidence) if candidates else None
 
     # This is local association over a short gap, not appearance re-identification.
-    if missed_frames > 2:
+    if missed_frames > max_gap_frames:
         return None
 
     ranked = sorted(((iou(d.bbox_xyxy, previous_box), d) for d in detections),

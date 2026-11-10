@@ -6,6 +6,7 @@ from uuid import uuid4
 import streamlit as st
 
 from object_tracker import DEFAULT_MODEL, MODEL_OPTIONS, run_tracking
+from object_tracker.pipeline import DEFAULT_DETECT_INTERVAL, DEFAULT_MAX_FPS, DEFAULT_MAX_RES
 
 
 st.title("Open-Vocabulary Object Search")
@@ -16,21 +17,20 @@ query = st.text_input("Object to find", placeholder="e.g. person, excavator, saf
 col1, col2 = st.columns(2)
 
 with col1:
-    default_checkpoint = "yoloe-26n-seg.pt" if "yoloe-26n-seg.pt" in MODEL_OPTIONS else DEFAULT_MODEL
     model = st.selectbox("Detection model", options=list(MODEL_OPTIONS),
-                         index=list(MODEL_OPTIONS).index(default_checkpoint),
+                         index=list(MODEL_OPTIONS).index(DEFAULT_MODEL),
                          format_func=lambda checkpoint: MODEL_OPTIONS[checkpoint],
-                         help="26n is the smallest and fastest model for real-time tracking.")
+                         help="26s is the balanced default; 26n is faster but less capable.")
 with col2:
-    detect_interval = st.number_input("Detection interval (frames)", min_value=1, max_value=30, value=3, step=1,
+    detect_interval = st.number_input("Detection interval (frames)", min_value=1, max_value=30, value=DEFAULT_DETECT_INTERVAL, step=1,
                                       help="Run full YOLOE segmentation every N frames. Intermediate frames use optical flow tracking.")
 
 col3, col4 = st.columns(2)
 with col3:
-    max_fps = st.number_input("Max FPS cap", min_value=1.0, max_value=240.0, value=30.0, step=1.0,
+    max_fps = st.number_input("Max FPS cap", min_value=1.0, max_value=240.0, value=DEFAULT_MAX_FPS, step=1.0,
                               help="Cap output video framerate. Inputs with higher FPS are downsampled.")
 with col4:
-    max_res = st.number_input("Max resolution height (px)", min_value=240, max_value=2160, value=720, step=120,
+    max_res = st.number_input("Max resolution height (px)", min_value=240, max_value=2160, value=DEFAULT_MAX_RES, step=120,
                               help="Resize input video if height exceeds this value, preserving aspect ratio.")
 
 col5, col6 = st.columns(2)
@@ -43,8 +43,11 @@ with col6:
 
 ensemble = st.checkbox("Prompt ensembling", value=True,
                        help="Averages detection-oriented prompt templates at load time to boost confidence on fine-grained descriptions, with base COCO categories automatically preserved.")
+track_all = st.checkbox("Track all matching objects", value=False,
+                        help="Assign an ID to each detected instance. This mode runs detection on every frame.")
 
 if st.button("Track Object", type="primary"):
+    st.session_state.pop("tracking_run", None)
     if upload is None:
         st.error("Upload an MP4 or MOV video first.")
     elif not query.strip():
@@ -61,26 +64,43 @@ if st.button("Track Object", type="primary"):
                                              maintain_confidence=float(maintain_confidence),
                                              max_fps=float(max_fps), max_res=int(max_res),
                                              detect_interval=int(detect_interval),
-                                             ensemble=bool(ensemble))
-            
-            st.video(str(paths["video"]))
-            observed = result.frames_observed
-            rate = 100 * observed / result.total_frames if result.total_frames else 0
-            st.metric("Frames observed", f"{observed}/{result.total_frames}", f"{rate:.1f}%")
-            st.caption(f"Model: {model} · Device: {result.device} · FPS: {result.fps:.1f} · Runtime: {result.runtime_seconds:.1f} s")
-            
-            if observed:
-                st.metric("Last seen", f"{result.last_seen_timestamp:.2f} s (frame {result.last_seen_frame})")
-                st.image(str(paths["image"]), caption="Last observed frame")
-                points = {"x": [o.centroid[0] for o in result.observations],
-                          "y": [o.centroid[1] for o in result.observations]}
-                st.subheader("Trajectory")
-                st.scatter_chart(points, x="x", y="y")
-            else:
-                st.warning(f'No detections found for "{query}". Try a broader description or lower confidence.')
-            
-            st.download_button("Download tracking JSON", paths["json"].read_bytes(),
-                               file_name=paths["json"].name, mime="application/json")
+                                             ensemble=bool(ensemble), track_all=bool(track_all))
+            st.session_state["tracking_run"] = (result, paths, model)
         
         except Exception as exc:
             st.error(f"Tracking failed: {exc}")
+
+if "tracking_run" in st.session_state:
+    result, paths, used_model = st.session_state["tracking_run"]
+    st.video(str(paths["video"]))
+    observed = result.frames_observed
+    rate = 100 * observed / result.total_frames if result.total_frames else 0
+    st.metric("Frames tracked", f"{observed}/{result.total_frames}", f"{rate:.1f}%")
+    st.caption(f"Confirmed: {result.frames_confirmed} · Estimated: {result.frames_estimated} · "
+               f"Model: {used_model} · Device: {result.device} · FPS: {result.fps:.1f} · "
+               f"Runtime: {result.runtime_seconds:.1f} s")
+
+    observations = result.observations
+    if result.mode == "all" and result.tracks:
+        selected_id = st.selectbox("Show trajectory for track ID", sorted(result.tracks, key=int))
+        observations = result.tracks[selected_id]
+
+    if result.last_seen_frame is not None:
+        if result.mode == "all":
+            last = observations[-1]
+            st.metric(f"Last sighting of ID {selected_id}",
+                      f"{last.timestamp_seconds:.2f} s (frame {last.frame_index})")
+            st.image(str(paths["image"]), caption="Last frame with any matching object")
+        else:
+            st.metric("Last detector sighting", f"{result.last_seen_timestamp:.2f} s (frame {result.last_seen_frame})")
+            st.image(str(paths["image"]), caption="Last detector-confirmed frame")
+        if observations:
+            points = {"x": [o.centroid[0] for o in observations],
+                      "y": [o.centroid[1] for o in observations]}
+            st.subheader("Trajectory")
+            st.scatter_chart(points, x="x", y="y")
+    else:
+        st.warning(f'No detections found for "{result.query}". Try a broader description or lower confidence.')
+
+    st.download_button("Download tracking JSON", paths["json"].read_bytes(),
+                       file_name=paths["json"].name, mime="application/json")

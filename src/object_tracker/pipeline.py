@@ -29,15 +29,21 @@ from .utils import (
     save_json,
     timestamp_seconds,
 )
-from .visualization import annotate
+from .visualization import annotate, annotate_many
 
 log = logging.getLogger(__name__)
 
+DEFAULT_DETECT_INTERVAL = 3
+DEFAULT_MAX_FPS = 30.0
+DEFAULT_MAX_RES = 720
 
-def output_paths(video: Path, query: str, output_dir: Path) -> dict[str, Path]:
+
+def output_paths(video: Path, query: str, output_dir: Path, track_all: bool = False) -> dict[str, Path]:
     slug = re.sub(r"[^a-z0-9]+", "_", query.lower()).strip("_") or "object"
     stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", video.stem).strip("_") or "video"
     base = output_dir / (stem if stem.lower() == slug else f"{stem}_{slug}")
+    if track_all:
+        base = Path(f"{base}_all")
 
     return {
         "video": Path(f"{base}_annotated.mp4"),
@@ -49,10 +55,10 @@ def output_paths(video: Path, query: str, output_dir: Path) -> dict[str, Path]:
 def run_tracking(video: str | Path, query: str, output_dir: str | Path = "data/output",
                  checkpoint: str = DEFAULT_MODEL,
                  device: str = "auto", show: bool = False,
-                 max_fps: float | None = None, max_res: int | None = None,
+                 max_fps: float | None = DEFAULT_MAX_FPS, max_res: int | None = DEFAULT_MAX_RES,
                  acquire_confidence: float = 0.25, maintain_confidence: float | None = 0.10,
-                 detect_interval: int = 1,
-                 ensemble: bool = True) -> tuple[TrackingResult, dict[str, Path]]:
+                 detect_interval: int = DEFAULT_DETECT_INTERVAL,
+                 ensemble: bool = True, track_all: bool = False) -> tuple[TrackingResult, dict[str, Path]]:
     query = query.strip()
     if not query:
         raise ValueError("Query cannot be empty")
@@ -66,6 +72,9 @@ def run_tracking(video: str | Path, query: str, output_dir: str | Path = "data/o
     if maintain_confidence is not None and not 0 < maintain_confidence < 1:
         raise ValueError("Maintain confidence must be between 0 and 1")
 
+    if detect_interval < 1:
+        raise ValueError("Detection interval must be at least 1")
+
     if not Path(video).is_file():
         raise FileNotFoundError(f"Video does not exist: {video}")
 
@@ -74,7 +83,7 @@ def run_tracking(video: str | Path, query: str, output_dir: str | Path = "data/o
     try:
         result, paths = _run_once(Path(video), query, Path(output_dir), checkpoint, chosen, show,
                                   max_fps, max_res, acquire_confidence, maintain_confidence, detect_interval,
-                                  ensemble)
+                                  ensemble, track_all)
     except Exception as exc:
         if chosen != "mps" or not is_mps_failure(exc):
             raise
@@ -82,7 +91,7 @@ def run_tracking(video: str | Path, query: str, output_dir: str | Path = "data/o
         log.warning("MPS inference failed (%s); restarting video on CPU", exc)
         result, paths = _run_once(Path(video), query, Path(output_dir), checkpoint, "cpu", show,
                                   max_fps, max_res, acquire_confidence, maintain_confidence, detect_interval,
-                                  ensemble)
+                                  ensemble, track_all)
 
     result.runtime_seconds = time.perf_counter() - started
     save_json(result, paths["json"])
@@ -95,9 +104,9 @@ def _run_once(video: Path, query: str, output_dir: Path,
               max_fps: float | None = None, max_res: int | None = None,
               acquire_confidence: float = 0.25, maintain_confidence: float | None = 0.10,
               detect_interval: int = 1,
-              ensemble: bool = True) -> tuple[TrackingResult, dict[str, Path]]:
+              ensemble: bool = True, track_all: bool = False) -> tuple[TrackingResult, dict[str, Path]]:
     output_dir.mkdir(parents=True, exist_ok=True)
-    paths = output_paths(video, query, output_dir)
+    paths = output_paths(video, query, output_dir, track_all)
     model = load_model(checkpoint, query, ensemble)
     capture = open_video(video)
 
@@ -111,9 +120,10 @@ def _run_once(video: Path, query: str, output_dir: Path,
 
     result = TrackingResult(query=query, source_video=str(video.resolve()), fps=output_fps,
                             device=device, model_checkpoint=checkpoint,
-                            ensemble=ensemble)
+                            ensemble=ensemble, mode="all" if track_all else "single")
     
     target_id = None
+    last_confirmed_id = None
     previous_box = None
     last_target: Detection | None = None
     prev_gray: np.ndarray | None = None
@@ -121,11 +131,12 @@ def _run_once(video: Path, query: str, output_dir: Path,
     cum_dx: float = 0.0
     cum_dy: float = 0.0
     last_seen_annotated: np.ndarray | None = None
+    missed_detections = 0
 
     raw_frame_idx = 0
     next_sample_frame = 0.0
     frame_step = raw_fps / output_fps if output_fps > 0 else 1.0
-    stride = max(1, int(detect_interval))
+    stride = 1 if track_all else int(detect_interval)
 
     try:
         while True:
@@ -146,19 +157,37 @@ def _run_once(video: Path, query: str, output_dir: Path,
             curr_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             should_detect = (stride <= 1) or (result.total_frames % stride == 0)
 
-            if should_detect:
+            confirmed = False
+            if track_all:
+                detections = track_frame(model, frame, device, acquire_confidence)
+                tracked = [d for d in detections if d.track_id is not None and d.confidence >= acquire_confidence]
+                for detection in tracked:
+                    observation = ObjectObservation(
+                        result.total_frames, timestamp_seconds(result.total_frames, output_fps),
+                        detection.track_id, detection.confidence, detection.bbox_xyxy,
+                        mask_centroid(detection.mask) or bbox_centroid(detection.bbox_xyxy),
+                    )
+                    result.tracks.setdefault(str(detection.track_id), []).append(observation)
+                    result.last_seen_frame = observation.frame_index
+                    result.last_seen_timestamp = observation.timestamp_seconds
+                annotated = annotate_many(frame, query, tracked, result.tracks)
+                confirmed = bool(tracked)
+            elif should_detect:
                 detect_conf = min(acquire_confidence, maintain_confidence) if maintain_confidence is not None else acquire_confidence
                 detections = track_frame(model, frame, device, detect_conf)
-                missed_frames = (result.total_frames - result.observations[-1].frame_index - 1
-                                 if result.observations else 0)
+                missed_frames = (result.total_frames - result.last_seen_frame - 1
+                                 if result.last_seen_frame is not None else 0)
 
                 target = select_target(detections, target_id, previous_box, missed_frames,
-                                       acquire_confidence=acquire_confidence)
+                                       acquire_confidence=acquire_confidence,
+                                       max_gap_frames=max(2, 2 * stride))
                 if target is not None:
-                    if target.track_id is not None and target.track_id != target_id:
-                        if target_id is not None:
+                    confirmed = True
+                    missed_detections = 0
+                    if target.track_id is not None:
+                        if last_confirmed_id is not None and target.track_id != last_confirmed_id:
                             result.id_reassignments += 1
-
+                        last_confirmed_id = target.track_id
                         target_id = target.track_id
 
                     previous_box = target.bbox_xyxy
@@ -178,46 +207,55 @@ def _run_once(video: Path, query: str, output_dir: Path,
                     )
                     add_observation(result, observation)
                 else:
-                    if missed_frames > (2 * stride):
+                    missed_detections += 1
+                    if missed_detections >= 2:
                         last_target = None
                         track_points = None
                         target_id = None
                         previous_box = None
             else:
-                if last_target is not None and prev_gray is not None:
-                    dx, dy, track_points = track_optical_flow(prev_gray, curr_gray, track_points)
-                    cum_dx += dx
-                    cum_dy += dy
+                if last_target is not None and prev_gray is not None and track_points is not None:
+                    dx, dy, next_points = track_optical_flow(prev_gray, curr_gray, track_points)
+                    if next_points is None:
+                        track_points = None
+                        target = None
+                    else:
+                        track_points = next_points
+                        cum_dx += dx
+                        cum_dy += dy
 
-                    pred_box = translate_bbox(last_target.bbox_xyxy, cum_dx, cum_dy, (target_height, target_width))
-                    pred_mask = translate_mask(last_target.mask, cum_dx, cum_dy, (target_height, target_width))
-                    pred_centroid = mask_centroid(pred_mask) or bbox_centroid(pred_box)
+                        pred_box = translate_bbox(last_target.bbox_xyxy, cum_dx, cum_dy, (target_height, target_width))
+                        pred_mask = translate_mask(last_target.mask, cum_dx, cum_dy, (target_height, target_width))
+                        pred_centroid = mask_centroid(pred_mask) or bbox_centroid(pred_box)
 
-                    target = Detection(
-                        bbox_xyxy=pred_box,
-                        confidence=last_target.confidence,
-                        track_id=target_id,
-                        mask=pred_mask,
-                    )
-                    previous_box = pred_box
+                        target = Detection(
+                            bbox_xyxy=pred_box,
+                            confidence=last_target.confidence,
+                            track_id=target_id,
+                            mask=pred_mask,
+                            source="optical_flow",
+                        )
+                        previous_box = pred_box
 
-                    observation = ObjectObservation(
-                        result.total_frames,
-                        timestamp_seconds(result.total_frames, output_fps),
-                        target.track_id,
-                        target.confidence,
-                        target.bbox_xyxy,
-                        pred_centroid,
-                    )
-                    add_observation(result, observation)
+                        observation = ObjectObservation(
+                            result.total_frames,
+                            timestamp_seconds(result.total_frames, output_fps),
+                            target.track_id,
+                            target.confidence,
+                            target.bbox_xyxy,
+                            pred_centroid,
+                            source="optical_flow",
+                        )
+                        add_observation(result, observation)
                 else:
                     target = None
 
             prev_gray = curr_gray
 
-            annotated = annotate(frame, query, target, result.observations)
+            if not track_all:
+                annotated = annotate(frame, query, target, result.observations)
             writer.write(annotated)
-            if target is not None:
+            if confirmed:
                 last_seen_annotated = annotated
 
             if show:

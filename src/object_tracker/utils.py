@@ -105,8 +105,9 @@ def make_writer(path: Path, fps: float, size: tuple[int, int]):
 
 def add_observation(result: TrackingResult, observation: ObjectObservation) -> None:
     result.observations.append(observation)
-    result.last_seen_frame = observation.frame_index
-    result.last_seen_timestamp = observation.timestamp_seconds
+    if observation.source == "detector":
+        result.last_seen_frame = observation.frame_index
+        result.last_seen_timestamp = observation.timestamp_seconds
 
 
 def save_json(result: TrackingResult, path: Path) -> None:

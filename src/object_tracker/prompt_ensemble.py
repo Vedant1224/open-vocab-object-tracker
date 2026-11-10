@@ -1,7 +1,6 @@
 """Prompt ensemble templates for YOLOE."""
 
 from collections.abc import Sequence
-import torch
 
 # Base COCO classes where performance is better than ensembling.
 COCO_BASE_CLASSES: frozenset[str] = frozenset({
@@ -49,7 +48,7 @@ def generate_prompts(query: str, templates: Sequence[str] | None = None) -> list
     return [t.format(query=clean_query, article=article) for t in chosen_templates]
 
 
-def compute_prototype_embedding(model, prompts: Sequence[str]) -> torch.Tensor:
+def compute_prototype_embedding(model, prompts: Sequence[str]):
     """Compute the L2-normalized prototype embedding across a set of prompts.
 
     Args:

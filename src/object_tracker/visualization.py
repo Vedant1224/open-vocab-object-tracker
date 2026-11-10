@@ -6,13 +6,13 @@ from .types import Detection, ObjectObservation
 
 
 def annotate(frame: np.ndarray, query: str, detection: Detection | None,
-             observations: list[ObjectObservation]) -> np.ndarray:
+             observations: list[ObjectObservation],
+             color: tuple[int, int, int] = (84, 215, 75)) -> np.ndarray:
     canvas = frame.copy()
-    color = (84, 215, 75)
     for segment in trajectory_segments(observations, max_gap_frames=2):
         points = np.array(segment[-80:], dtype=np.int32)
         if len(points) > 1:
-            cv2.polylines(canvas, [points], False, (40, 170, 250), 2, cv2.LINE_AA)
+            cv2.polylines(canvas, [points], False, color, 2, cv2.LINE_AA)
     if detection is not None:
         if detection.mask is not None and np.any(detection.mask):
             overlay = canvas.copy()
@@ -25,8 +25,9 @@ def annotate(frame: np.ndarray, query: str, detection: Detection | None,
         cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
         if observations:
             x, y = (int(v) for v in observations[-1].centroid)
-            cv2.circle(canvas, (x, y), 5, (40, 170, 250), -1)
-        label = f"{query}  {detection.confidence:.2f}"
+            cv2.circle(canvas, (x, y), 5, color, -1)
+        label = (f"{query}  estimated" if detection.source == "optical_flow"
+                 else f"{query}  {detection.confidence:.2f}")
         if detection.track_id is not None:
             label += f"  ID {detection.track_id}"
         font = cv2.FONT_HERSHEY_SIMPLEX
@@ -37,4 +38,16 @@ def annotate(frame: np.ndarray, query: str, detection: Detection | None,
                       (x_label + text_size[0] + 6, y_label + 5), (20, 30, 20), -1)
         cv2.putText(canvas, label, (x_label + 2, y_label), font,
                     0.55, (255, 255, 255), 1, cv2.LINE_AA)
+    return canvas
+
+
+def annotate_many(frame: np.ndarray, query: str, detections: list[Detection],
+                  tracks: dict[str, list[ObjectObservation]]) -> np.ndarray:
+    """Draw every detector-confirmed identity on the same frame."""
+    canvas = frame.copy()
+    palette = ((84, 215, 75), (250, 170, 40), (230, 80, 180), (80, 210, 230),
+               (180, 130, 250), (50, 160, 255))
+    for detection in detections:
+        canvas = annotate(canvas, query, detection, tracks[str(detection.track_id)],
+                          palette[detection.track_id % len(palette)])
     return canvas
