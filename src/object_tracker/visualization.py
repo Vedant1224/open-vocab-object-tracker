@@ -48,6 +48,8 @@ def annotate_many(frame: np.ndarray, query: str, detections: list[Detection],
     palette = ((84, 215, 75), (250, 170, 40), (230, 80, 180), (80, 210, 230),
                (180, 130, 250), (50, 160, 255))
     for detection in detections:
+        if detection.track_id is None:
+            continue
         canvas = annotate(canvas, query, detection, tracks[str(detection.track_id)],
                           palette[detection.track_id % len(palette)])
     return canvas

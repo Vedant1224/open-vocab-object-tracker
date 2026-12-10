@@ -183,6 +183,8 @@ def _run_once(video: Path, query: str, output_dir: Path,
             should_detect = (stride <= 1) or (result.total_frames % stride == 0)
 
             confirmed = False
+            target: Detection | None = None
+            annotated = frame
             if track_all:
                 detections = _detect_and_resolve(
                     model, frame, device, acquire_confidence, feature_store, result.total_frames
