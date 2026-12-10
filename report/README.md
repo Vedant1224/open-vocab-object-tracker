@@ -1,6 +1,6 @@
 # CIS 5810 final report
 
-- `CIS_5810_Final_Report.pdf` is the four-page report to submit.
+- `CIS_5810_Final_Report.pdf` is the three-page report to submit.
 - `final_report.tex` is the editable source. Build from the repository root:
 
   ```bash
