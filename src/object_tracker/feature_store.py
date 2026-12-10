@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import cv2
@@ -66,7 +67,7 @@ def _foreground_mask(
     return fg
 
 
-def extract_appearance_feature(
+def extract_spatial_color_feature(
     frame: np.ndarray,
     bbox_xyxy: tuple[float, float, float, float],
     mask: np.ndarray | None = None,
@@ -124,6 +125,106 @@ def extract_appearance_feature(
         parts.append(strip if strip is not None else np.zeros(strip_dim, dtype=np.float32))
 
     return _l2_normalize(np.concatenate(parts))
+
+
+def extract_deep_features(
+    feature_maps: Sequence | None,
+    boxes_xyxy: np.ndarray,
+    orig_shape: tuple[int, int],
+    masks: Sequence[np.ndarray | None] | None = None,
+) -> list[np.ndarray | None]:
+    """Pool mean-centered multi-scale detector feature maps over each detection mask or box."""
+    if not feature_maps or len(boxes_xyxy) == 0:
+        return [None] * len(boxes_xyxy)
+
+    spatial_maps = [fm for fm in feature_maps if getattr(fm, "ndim", 0) == 4]
+    if not spatial_maps:
+        return [None] * len(boxes_xyxy)
+
+    orig_h, orig_w = orig_shape
+    if orig_h <= 0 or orig_w <= 0:
+        return [None] * len(boxes_xyxy)
+
+    h_in = int(spatial_maps[0].shape[2]) * 8
+    w_in = int(spatial_maps[0].shape[3]) * 8
+    gain = min(h_in / float(orig_h), w_in / float(orig_w))
+    pad_w = (w_in - orig_w * gain) / 2.0
+    pad_h = (h_in - orig_h * gain) / 2.0
+    letterbox_matrix = np.array([[gain, 0.0, pad_w], [0.0, gain, pad_h]], dtype=np.float32)
+
+    centered_maps = [fm - fm.mean(dim=(2, 3), keepdim=True) for fm in spatial_maps]
+    det_masks = list(masks) if masks is not None else [None] * len(boxes_xyxy)
+    results: list[np.ndarray | None] = []
+
+    for box, mask in zip(boxes_xyxy, det_masks):
+        bx1 = float(box[0]) * gain + pad_w
+        by1 = float(box[1]) * gain + pad_h
+        bx2 = float(box[2]) * gain + pad_w
+        by2 = float(box[3]) * gain + pad_h
+        if bx2 <= bx1 or by2 <= by1:
+            results.append(None)
+            continue
+
+        lb_mask: np.ndarray | None = None
+        if mask is not None and np.any(mask):
+            src_mask = mask.astype(np.float32)
+            if src_mask.shape[:2] != (orig_h, orig_w):
+                src_mask = cv2.resize(src_mask, (orig_w, orig_h), interpolation=cv2.INTER_NEAREST)
+            lb_mask = cv2.warpAffine(
+                src_mask, letterbox_matrix, (w_in, h_in), flags=cv2.INTER_AREA
+            )
+
+        level_vecs: list[np.ndarray] = []
+        for fm in centered_maps:
+            _, _, fh, fw = fm.shape
+            stride = w_in / float(fw)
+            fx1 = max(0, min(fw - 1, int(np.floor(bx1 / stride))))
+            fy1 = max(0, min(fh - 1, int(np.floor(by1 / stride))))
+            fx2 = max(fx1 + 1, min(fw, int(np.ceil(bx2 / stride))))
+            fy2 = max(fy1 + 1, min(fh, int(np.ceil(by2 / stride))))
+
+            patch = fm[0, :, fy1:fy2, fx1:fx2]
+            pooled_tensor = None
+            if lb_mask is not None:
+                lvl_mask = cv2.resize(lb_mask, (fw, fh), interpolation=cv2.INTER_AREA)
+                w_patch = lvl_mask[fy1:fy2, fx1:fx2]
+                w_sum = float(w_patch.sum())
+                if w_sum >= 1e-4:
+                    weights = fm.new_tensor(w_patch)
+                    pooled_tensor = (patch * weights).sum(dim=(1, 2)) / w_sum
+
+            if pooled_tensor is None:
+                pooled_tensor = patch.mean(dim=(1, 2))
+
+            pooled = pooled_tensor.detach().cpu().numpy()
+            normed = _l2_normalize(pooled)
+            level_vecs.append(normed if normed is not None else np.zeros(fm.shape[1], dtype=np.float32))
+
+        results.append(_l2_normalize(np.concatenate(level_vecs)))
+
+    return results
+
+
+def extract_appearance_feature(
+    frame: np.ndarray,
+    bbox_xyxy: tuple[float, float, float, float],
+    mask: np.ndarray | None = None,
+    num_strips: int = 3,
+    deep_feature: np.ndarray | None = None,
+    deep_weight: float = 0.65,
+) -> np.ndarray | None:
+    """Build an L2-normalized appearance vector from visual crop and optional deep features."""
+    color_vec = extract_spatial_color_feature(frame, bbox_xyxy, mask, num_strips=num_strips)
+    if color_vec is None:
+        return None
+
+    deep_vec = _l2_normalize(deep_feature) if deep_feature is not None else None
+    if deep_vec is None:
+        return color_vec
+
+    w_deep = float(np.sqrt(max(0.0, min(1.0, deep_weight))))
+    w_color = float(np.sqrt(max(0.0, min(1.0, 1.0 - deep_weight))))
+    return _l2_normalize(np.concatenate([w_deep * deep_vec, w_color * color_vec]))
 
 
 class FeatureStore:

@@ -1,10 +1,14 @@
 """Tests for appearance feature extraction and rolling feature-store ID linking."""
 
+from types import SimpleNamespace
+
 import cv2
 import numpy as np
+import torch
 
 import object_tracker.pipeline as pipeline
-from object_tracker.feature_store import FeatureStore, extract_appearance_feature
+from object_tracker.detector import extract_detections
+from object_tracker.feature_store import FeatureStore, extract_appearance_feature, extract_deep_features
 from object_tracker.types import Detection
 
 
@@ -278,6 +282,118 @@ def test_feature_store_lru_prototype_eviction_keeps_recently_matched_view():
     assert len(profile.prototypes) == 2
     assert np.allclose(profile.prototypes[0], view_a)
     assert np.allclose(profile.prototypes[1], view_c)
+
+
+def test_extract_deep_features_ignores_3d_text_feats_and_mean_centers():
+    # Two synthetic spatial maps (P3 stride 8, P4 stride 16) plus a 3D txt_feats tensor.
+    p3 = torch.full((1, 8, 8, 8), 10.0)
+    p3[0, :4, 1:3, 1:3] += 5.0   # box A signature
+    p3[0, 4:, 5:7, 5:7] += 5.0   # box B signature
+    p4 = torch.full((1, 16, 4, 4), 10.0)
+    p4[0, :8, 0:2, 0:2] += 5.0
+    p4[0, 8:, 2:4, 2:4] += 5.0
+    txt_feats = torch.ones((1, 1, 16))
+
+    boxes = np.array([[8.0, 8.0, 24.0, 24.0], [40.0, 40.0, 56.0, 56.0]], dtype=np.float32)
+    vecs = extract_deep_features([p3, p4, txt_feats], boxes, (64, 64))
+
+    assert len(vecs) == 2
+    assert vecs[0] is not None and vecs[1] is not None
+    assert vecs[0].shape == (24,)
+    assert np.isclose(np.linalg.norm(vecs[0]), 1.0, atol=1e-5)
+    assert float(vecs[0] @ vecs[1]) < 0.2
+
+
+def test_hybrid_feature_survives_color_shift_when_deep_matches():
+    frame_a = np.full((96, 96, 3), 20, dtype=np.uint8)
+    _draw_person_sprite(frame_a, 20, 16, 60, 80, (220, 40, 20), (30, 180, 40))
+    # Simulate strong shadow/cool tint shift while keeping deep representation aligned.
+    hsv = cv2.cvtColor(frame_a, cv2.COLOR_BGR2HSV).astype(np.float32)
+    hsv[..., 1] = np.clip(hsv[..., 1] * 0.45, 0, 255)
+    hsv[..., 2] = np.clip(hsv[..., 2] * 0.45, 0, 255)
+    frame_b = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
+
+    deep = np.array([1.0, 0.5, -0.5, 0.25], dtype=np.float32)
+    color_only_a = extract_appearance_feature(frame_a, (20, 16, 60, 80))
+    color_only_b = extract_appearance_feature(frame_b, (20, 16, 60, 80))
+    hybrid_a = extract_appearance_feature(frame_a, (20, 16, 60, 80), deep_feature=deep, deep_weight=0.65)
+    hybrid_b = extract_appearance_feature(frame_b, (20, 16, 60, 80), deep_feature=deep, deep_weight=0.65)
+
+    assert color_only_a is not None and color_only_b is not None
+    assert hybrid_a is not None and hybrid_b is not None
+    assert float(hybrid_a @ hybrid_b) > float(color_only_a @ color_only_b)
+    assert float(hybrid_a @ hybrid_b) >= 0.64
+
+
+def test_extract_detections_populates_hybrid_feature_when_frame_given():
+    class TensorLike:
+        def __init__(self, arr):
+            self._arr = np.asarray(arr)
+
+        def cpu(self):
+            return self
+
+        def numpy(self):
+            return self._arr
+
+        def int(self):
+            return TensorLike(self._arr.astype(int))
+
+        def tolist(self):
+            return self._arr.tolist()
+
+    class Boxes:
+        xyxy = TensorLike([[16, 16, 48, 64]])
+        conf = TensorLike([0.9])
+        id = TensorLike([4])
+
+        def __len__(self):
+            return 1
+
+    frame = np.full((80, 80, 3), 20, dtype=np.uint8)
+    _draw_person_sprite(frame, 16, 16, 48, 64, (220, 40, 20), (30, 180, 40))
+    fm = torch.randn((1, 8, 10, 10))
+    res = SimpleNamespace(boxes=Boxes(), masks=None)
+
+    dets = extract_detections(res, (80, 80), frame=frame, feature_maps=[fm])
+    assert len(dets) == 1
+    assert dets[0].feature is not None
+    assert dets[0].feature.shape == (8 + 168,)
+    assert np.isclose(np.linalg.norm(dets[0].feature), 1.0, atol=1e-5)
+
+
+def test_extract_deep_features_uses_mask_to_ignore_box_corner_background():
+    # 16x16 feature map (128x128 image), box [32, 32, 96, 96] -> [4:12, 4:12],
+    # foreground mask [48, 48, 80, 80] -> [6:10, 6:10].
+    fm_a = torch.zeros((1, 8, 16, 16))
+    fm_b = torch.zeros((1, 8, 16, 16))
+    fg_sig = torch.tensor([1.0, 2.0, -1.0, 0.5, 0.0, 1.0, -0.5, 0.2]).view(8, 1, 1)
+    fm_a[0, :, 6:10, 6:10] = fg_sig
+    fm_b[0, :, 6:10, 6:10] = fg_sig
+
+    # Zero-mean background clutter inside the box corners (balanced outside the box).
+    bg_a = torch.tensor([15.0, -15.0, 0.0, 0.0, 15.0, -15.0, 0.0, 0.0]).view(8, 1, 1)
+    bg_b = torch.tensor([0.0, 0.0, -15.0, 15.0, 0.0, 0.0, -15.0, 15.0]).view(8, 1, 1)
+    fm_a[0, :, 4:6, 4:6] = bg_a
+    fm_a[0, :, 0:2, 0:2] = -bg_a
+    fm_b[0, :, 10:12, 10:12] = bg_b
+    fm_b[0, :, 14:16, 14:16] = -bg_b
+
+    mask = np.zeros((128, 128), dtype=bool)
+    mask[48:80, 48:80] = True
+    box = np.array([[32.0, 32.0, 96.0, 96.0]], dtype=np.float32)
+
+    unmasked_a = extract_deep_features([fm_a], box, (128, 128))[0]
+    unmasked_b = extract_deep_features([fm_b], box, (128, 128))[0]
+    masked_a = extract_deep_features([fm_a], box, (128, 128), masks=[mask])[0]
+    masked_b = extract_deep_features([fm_b], box, (128, 128), masks=[mask])[0]
+
+    assert unmasked_a is not None and unmasked_b is not None
+    assert masked_a is not None and masked_b is not None
+    assert float(masked_a @ masked_b) > 0.99
+    assert float(masked_a @ masked_b) > float(unmasked_a @ unmasked_b)
+
+
 
 
 
