@@ -1,4 +1,4 @@
-\documentclass[10pt,letterpaper]{article}
+\documentclass[11pt,letterpaper]{article}
 \usepackage[margin=0.68in]{geometry}
 \usepackage[T1]{fontenc}
 \usepackage{lmodern}
@@ -11,11 +11,12 @@
 \usepackage{caption}
 \usepackage{float}
 \usepackage{titlesec}
+\usepackage{needspace}
 \hypersetup{hidelinks}
 \setlength{\parindent}{0pt}
 \setlength{\parskip}{3pt}
-\titlespacing*{\section}{0pt}{9pt}{4pt}
-\titlespacing*{\subsection}{0pt}{7pt}{3pt}
+\titlespacing*{\section}{0pt}{11pt}{5pt}
+\titlespacing*{\subsection}{0pt}{8pt}{4pt}
 \setlist[itemize]{leftmargin=1.4em,itemsep=1pt,topsep=2pt}
 \captionsetup{font=small,labelfont=bf}
 
@@ -55,7 +56,8 @@
 \vspace{4pt}
 Group 33 \quad Vedant Gupta (\href{mailto:gvedant@engineering.upenn.edu}{gvedant@engineering.upenn.edu}) \quad
 Ethan Pham (\href{mailto:ecpham@engineering.upenn.edu}{ecpham@engineering.upenn.edu})\par
-10 December 2026
+10 December 2026\par
+\href{https://github.com/Vedant1224/open-vocab-object-tracker}{github.com/Vedant1224/open-vocab-object-tracker}
 \end{center}
 
 \section*{Summary}
@@ -63,6 +65,8 @@ We built a local app that finds an object from a text query and tracks it in vid
 
 \section{Problem, goals, and audience}
 Manual video search takes time when users decide what to find only after recording. Standard detectors may lack the requested category. Our app lets users enter a phrase such as ``construction worker,'' find matching regions without retraining, and review when the target appeared. It serves people who review worksite or equipment footage. It runs locally without a paid inference API. Users should not treat it as an identity or safety system.
+
+We focus on recorded MP4 and MOV files and one query per run. Users can follow one match or inspect every matching track. They can change the model size, processing rate, detection interval, and output resolution. We use pretrained models rather than train a new detector. The app does not interpret complex relations such as ``the person holding the blue tool,'' and it cannot guarantee an object's identity through a long occlusion. Our project contribution is the search and tracking workflow around the models, including prompt templates, two confidence thresholds, optical flow between detections, appearance matching, and clear output records.
 
 \section{Solution and pipeline}
 The user supplies a video, query, model size, and optional speed settings. We use YOLOE segmentation with the 26s checkpoint by default~\cite{yoloe,ultralytics}. Users can select smaller or larger checkpoints. For queries outside common COCO labels, the app embeds five prompt templates and averages them into one normalized text vector. It uses the original query for common labels such as ``person'' because our midterm tests found that templates lowered their scores.
@@ -88,11 +92,16 @@ construction worker & 0.49 & 0.31 \\
 \end{tabular}
 \end{table}
 
-\section{Three December development iterations}
+\section{Four postmidterm iterations}
 We tested the same 20.65 second worksite video in seven runs. The source has 1,239 frames at about 60 frames per second and a resolution of 1920$\times$1080. Every run queried ``construction worker,'' used acquisition and retention scores of 0.25 and 0.10, and enabled prompt templates. We used \BenchDevice\ inference with Python 3.12, Ultralytics 8.4.166, PyTorch 2.9.0, OpenCV 4.14.0, and NumPy 2.5.5. We ran revision \texttt{abcb697} before we pulled the newer appearance matching code. Unless the test changed it, we limited processing to 30 frames per second and output height to 720 pixels. Runtime includes setup, processing, and video writing. We ran each setting once, so timing remains exploratory. \emph{Coverage} counts frames with a detection or optical flow estimate among 620 processed frames. It does not measure correctness. \emph{Confirmed} counts detections only. No run changed its track ID, but this does not prove that the ID stayed correct. The repository contains the full CSV and commands.
 
-\subsection*{Iteration 4: model size}
+\subsection*{Iteration 4: appearance matching}
+Ethan added appearance matching with foreground color and pooled YOLOE features. The app waits for a clearer view before it merges uncertain track IDs. Fifteen new tests cover feature extraction and matching. A complete video run with the merged code yielded 185 detections and 372 estimates. We lack labeled occlusion data, so we cannot measure identity accuracy. The settings studies below use earlier code and do not measure the runtime cost of this feature.
+
+\subsection*{Iteration 5: model size}
 \textbf{Question.} Does the 26n model save time without losing useful observations? At detection interval 3, 26n ran 28.1\% faster than 26s (Table~\ref{tab:model}). Its mean detection score was 0.487, compared with 0.755 for 26s. Coverage differed by 0.49 percentage points. We kept 26s as the default because it scored higher on this clip. The score difference does not establish higher precision.
+
+The 26n result gives users a faster option. We did not use the score difference as an accuracy claim because model scores need not have the same calibration. A labeled clip would let us test whether the slower model actually finds more correct matches.
 
 \begin{table}[H]
 \centering
@@ -108,8 +117,10 @@ YOLOE 26s & \SmallThreeRuntime & \SmallThreeCoverage & \SmallThreeConfirmed & \S
 \end{tabular}
 \end{table}
 
-\subsection*{Iteration 5: detection frequency}
+\subsection*{Iteration 6: detection frequency}
 \textbf{Question.} How often should we run YOLOE? With 26s and 720 pixel output, we tested intervals 1, 3, and 5 (Table~\ref{tab:interval}). Interval 1 detects on every processed frame. Interval 3 cut runtime by 53.2\% and produced 185 confirmed frames. Interval 5 cut another 24.4\% but produced only 112 confirmed frames and 449 estimates. We kept interval 3 to balance speed with fresh detections.
+
+Coverage stayed near 90\% across these runs because optical flow filled many skipped frames. That result alone cannot tell us whether the estimated boxes drifted away from the worker. The confirmed and estimated counts show the cost of each speed setting more directly.
 
 \begin{table}[H]
 \centering
@@ -126,8 +137,10 @@ Interval & Runtime (s) & Coverage (\%) & Confirmed & Estimated & Mean conf. \\
 \end{tabular}
 \end{table}
 
-\subsection*{Iteration 6: spatial resolution}
+\subsection*{Iteration 7: spatial resolution}
 \textbf{Question.} Does a smaller video frame improve runtime? With 26s and interval 3, we compared output heights of 720 and 480 pixels (Table~\ref{tab:resolution}). YOLOE still uses a 640 pixel inference size. The 480 pixel setting saved 1.39 seconds, or 3.2\%, and produced the same confirmed and estimated counts. We kept 720 pixels for clearer output.
+
+The small runtime change suggests that this setting did not remove much detector work in our pipeline. We therefore kept the sharper output, while leaving the lower resolution available to users who need smaller videos.
 
 \begin{table}[H]
 \centering
@@ -143,12 +156,13 @@ Max height & Runtime (s) & Coverage (\%) & Confirmed & Estimated & Mean conf. \\
 \end{tabular}
 \end{table}
 
-\subsection*{Additional December work: appearance matching}
-Ethan added appearance matching with foreground color and pooled YOLOE features. The app waits for a clearer view before it merges uncertain track IDs. Fifteen new tests cover feature extraction and matching. A complete video run yielded 185 detections and 372 estimates. We lack labeled occlusion data, so we cannot measure identity accuracy. Tables~\ref{tab:model}, \ref{tab:interval}, and \ref{tab:resolution} use earlier code.
-
 \section{Final functionality and limitations}
 The app accepts short text queries, offers model and speed controls, and tracks one target or all matches. It exports annotated video and JSON with times, boxes, centers, scores, and observation sources. The settings script saves CSV and JSON comparisons. The repository includes automated tests and a GitHub Actions workflow. All 51 tests passed in our Python 3.12 environment. The tests check software behavior, not model accuracy on labeled video.
 
+The public repository linked above contains the app, command line interface, tests, setup instructions, report source, and evaluation CSV. The course submission package also includes the source clip and a sample annotated video. The repository omits large model weights and the video clip. A reader can reproduce the settings study from the commands and input hash in \texttt{report/evaluation/README.md} after obtaining the clip and model weights.
+
+\Needspace{10\baselineskip}
+\subsection*{Limitations}
 Similar objects may confuse the query or cause the app to select the wrong target. Optical flow only shifts the old mask, so it cannot reshape the mask between detections. Occlusion may still break an ID, even with appearance matching. We tested one clip without ground truth labels. High scores and coverage can include false matches, so we do not report precision, recall, or tracking accuracy. Hardware and cached models also affect runtime.
 
 \section{Timeline, milestones, and member contributions}
@@ -161,7 +175,7 @@ We plan to let users choose a target box instead of always selecting the highest
 Specific queries can score differently from broad labels. A confidence threshold controls app behavior; it does not prove correctness. Skipping detections saves time, but the app must label optical flow positions as estimates. Saved observations let us compare settings without changing the pipeline. We must hold the video and settings constant to interpret a comparison.
 
 \section*{Software attribution and AI use}
-We used pretrained YOLOE weights, Ultralytics tracking, OpenCV, and Streamlit. We credit these tools and the research behind them. Vedant used OpenAI Codex and ChatGPT to help draft and revise code, tests, documentation, experiments, and this report. We reviewed and edited material from those tools. All reported measurements came from program runs.
+We used pretrained YOLOE weights, Ultralytics tracking, OpenCV, and Streamlit. We credit these tools and the research behind them. Vedant used OpenAI Codex and ChatGPT to draft and revise code, tests, documentation, experiment commands, and this report. We incorporated generated code and prose after review and editing. We copied no generated measurements into the report; every table uses results from program runs.
 
 \begin{thebibliography}{9}\small\setlength{\itemsep}{0pt}
 \bibitem{yoloe} A. Wang et al., ``YOLOE: Real-Time Seeing Anything,'' \emph{ICCV}, 2025. \href{https://openaccess.thecvf.com/content/ICCV2025/papers/Wang_YOLOE_Real-Time_Seeing_Anything_ICCV_2025_paper.pdf}{CVF paper}.
