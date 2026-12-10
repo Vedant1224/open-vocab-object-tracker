@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 from .detector import DEFAULT_MODEL, load_model, track_frame
+from .feature_store import FeatureStore, extract_appearance_feature
 from .tracker import (
     extract_feature_points,
     select_target,
@@ -52,13 +53,32 @@ def output_paths(video: Path, query: str, output_dir: Path, track_all: bool = Fa
     }
 
 
+def _detect_and_resolve(
+    model,
+    frame: np.ndarray,
+    device: str,
+    confidence: float,
+    feature_store: FeatureStore | None,
+    frame_index: int,
+) -> list[Detection]:
+    """Run detection/tracking and re-link returning IDs via the feature store."""
+    detections = track_frame(model, frame, device, confidence)
+    if feature_store is not None:
+        for det in detections:
+            if det.feature is None:
+                det.feature = extract_appearance_feature(frame, det.bbox_xyxy, det.mask)
+        detections = feature_store.resolve(detections, frame_index)
+    return detections
+
+
 def run_tracking(video: str | Path, query: str, output_dir: str | Path = "data/output",
                  checkpoint: str = DEFAULT_MODEL,
                  device: str = "auto", show: bool = False,
                  max_fps: float | None = DEFAULT_MAX_FPS, max_res: int | None = DEFAULT_MAX_RES,
                  acquire_confidence: float = 0.25, maintain_confidence: float | None = 0.10,
                  detect_interval: int = DEFAULT_DETECT_INTERVAL,
-                 ensemble: bool = True, track_all: bool = False) -> tuple[TrackingResult, dict[str, Path]]:
+                 ensemble: bool = True, track_all: bool = False,
+                 reid: bool = True, reid_threshold: float = 0.75) -> tuple[TrackingResult, dict[str, Path]]:
     query = query.strip()
     if not query:
         raise ValueError("Query cannot be empty")
@@ -75,6 +95,9 @@ def run_tracking(video: str | Path, query: str, output_dir: str | Path = "data/o
     if detect_interval < 1:
         raise ValueError("Detection interval must be at least 1")
 
+    if not 0 < reid_threshold <= 1:
+        raise ValueError("ReID threshold must be between 0 and 1")
+
     if not Path(video).is_file():
         raise FileNotFoundError(f"Video does not exist: {video}")
 
@@ -83,7 +106,7 @@ def run_tracking(video: str | Path, query: str, output_dir: str | Path = "data/o
     try:
         result, paths = _run_once(Path(video), query, Path(output_dir), checkpoint, chosen, show,
                                   max_fps, max_res, acquire_confidence, maintain_confidence, detect_interval,
-                                  ensemble, track_all)
+                                  ensemble, track_all, reid, reid_threshold)
     except Exception as exc:
         if chosen != "mps" or not is_mps_failure(exc):
             raise
@@ -91,7 +114,7 @@ def run_tracking(video: str | Path, query: str, output_dir: str | Path = "data/o
         log.warning("MPS inference failed (%s); restarting video on CPU", exc)
         result, paths = _run_once(Path(video), query, Path(output_dir), checkpoint, "cpu", show,
                                   max_fps, max_res, acquire_confidence, maintain_confidence, detect_interval,
-                                  ensemble, track_all)
+                                  ensemble, track_all, reid, reid_threshold)
 
     result.runtime_seconds = time.perf_counter() - started
     save_json(result, paths["json"])
@@ -104,7 +127,8 @@ def _run_once(video: Path, query: str, output_dir: Path,
               max_fps: float | None = None, max_res: int | None = None,
               acquire_confidence: float = 0.25, maintain_confidence: float | None = 0.10,
               detect_interval: int = 1,
-              ensemble: bool = True, track_all: bool = False) -> tuple[TrackingResult, dict[str, Path]]:
+              ensemble: bool = True, track_all: bool = False,
+              reid: bool = True, reid_threshold: float = 0.75) -> tuple[TrackingResult, dict[str, Path]]:
     output_dir.mkdir(parents=True, exist_ok=True)
     paths = output_paths(video, query, output_dir, track_all)
     model = load_model(checkpoint, query, ensemble)
@@ -132,6 +156,7 @@ def _run_once(video: Path, query: str, output_dir: Path,
     cum_dy: float = 0.0
     last_seen_annotated: np.ndarray | None = None
     missed_detections = 0
+    feature_store = FeatureStore(similarity_thresh=reid_threshold) if reid else None
 
     raw_frame_idx = 0
     next_sample_frame = 0.0
@@ -159,7 +184,9 @@ def _run_once(video: Path, query: str, output_dir: Path,
 
             confirmed = False
             if track_all:
-                detections = track_frame(model, frame, device, acquire_confidence)
+                detections = _detect_and_resolve(
+                    model, frame, device, acquire_confidence, feature_store, result.total_frames
+                )
                 tracked = [d for d in detections if d.track_id is not None and d.confidence >= acquire_confidence]
                 for detection in tracked:
                     observation = ObjectObservation(
@@ -174,13 +201,23 @@ def _run_once(video: Path, query: str, output_dir: Path,
                 confirmed = bool(tracked)
             elif should_detect:
                 detect_conf = min(acquire_confidence, maintain_confidence) if maintain_confidence is not None else acquire_confidence
-                detections = track_frame(model, frame, device, detect_conf)
+                detections = _detect_and_resolve(
+                    model, frame, device, detect_conf, feature_store, result.total_frames
+                )
                 missed_frames = (result.total_frames - result.last_seen_frame - 1
                                  if result.last_seen_frame is not None else 0)
+                locked_profile = (
+                    feature_store.get_profile(last_confirmed_id)
+                    if feature_store is not None and last_confirmed_id is not None
+                    else None
+                )
+                allow_reacquire = locked_profile is None or locked_profile.hits < 2
 
                 target = select_target(detections, target_id, previous_box, missed_frames,
                                        acquire_confidence=acquire_confidence,
-                                       max_gap_frames=max(2, 2 * stride))
+                                       max_gap_frames=max(2, 2 * stride),
+                                       preferred_id=last_confirmed_id,
+                                       allow_reacquire=allow_reacquire)
                 if target is not None:
                     confirmed = True
                     missed_detections = 0
