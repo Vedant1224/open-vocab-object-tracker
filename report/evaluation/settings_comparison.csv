@@ -1,0 +1,8 @@
+model,detect_interval,max_fps,max_res,ensemble,query,total_frames,observed_frames,confirmed_frames,estimated_frames,coverage_percent,mean_confidence,id_reassignments,runtime_seconds,device
+yoloe-26n-seg.pt,1,30,720,on,construction worker,620,552,552,0,89.03,0.489,0,60.95,cpu
+yoloe-26n-seg.pt,3,30,720,on,construction worker,620,554,184,370,89.35,0.487,0,31.45,cpu
+yoloe-26n-seg.pt,5,30,720,on,construction worker,620,554,110,444,89.35,0.489,0,27.3,cpu
+yoloe-26s-seg.pt,1,30,720,on,construction worker,620,556,556,0,89.68,0.754,0,93.48,cpu
+yoloe-26s-seg.pt,3,30,720,on,construction worker,620,557,185,372,89.84,0.755,0,43.75,cpu
+yoloe-26s-seg.pt,5,30,720,on,construction worker,620,561,112,449,90.48,0.75,0,33.09,cpu
+yoloe-26s-seg.pt,3,30,480,on,construction worker,620,557,185,372,89.84,0.765,0,42.36,cpu
