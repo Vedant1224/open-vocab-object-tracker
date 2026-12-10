@@ -10,6 +10,7 @@ class Detection:
     track_id: int | None = None
     mask: np.ndarray | None = None
     source: str = "detector"
+    feature: np.ndarray | None = None
 
 
 @dataclass
