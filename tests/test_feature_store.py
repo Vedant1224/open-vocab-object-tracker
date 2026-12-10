@@ -180,3 +180,75 @@ def test_pipeline_track_all_relinks_returning_id(tmp_path, monkeypatch):
     assert sorted(result.tracks) == ["1", "2"]
     assert [o.frame_index for o in result.tracks["1"]] == [0, 1, 4]
     assert [o.frame_index for o in result.tracks["2"]] == [1, 2, 3]
+
+
+def test_feature_store_retains_diverse_entry_prototype_after_ema_shifts():
+    store = FeatureStore(similarity_thresh=0.75, ema_alpha=0.5, prototype_novelty_thresh=0.80)
+    entry_feat = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    standing_feat = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+
+    store.resolve([Detection((0, 0, 20, 20), 0.9, track_id=1, feature=entry_feat)], frame_index=0)
+    # Shift EMA strongly toward standing_feat over several frames.
+    for f_idx in range(1, 15):
+        store.resolve([Detection((10, 0, 30, 20), 0.9, track_id=1, feature=standing_feat)], frame_index=f_idx)
+
+    # Returning with the original entry_feat should still match via the retained entry prototype.
+    res = store.resolve([Detection((0, 0, 20, 20), 0.9, track_id=2, feature=entry_feat)], frame_index=100)
+    assert res[0].track_id == 1
+
+
+def test_pipeline_track_all_merges_provisional_track_after_partial_entry(tmp_path, monkeypatch):
+    frames = []
+    for idx in range(5):
+        f = np.full((96, 128, 3), 20, dtype=np.uint8)
+        if idx == 0:
+            _draw_person_sprite(f, 10, 16, 34, 76, (220, 40, 20), (30, 180, 40))
+        if idx == 3:
+            # Partial / occluded entry with temporarily different appearance.
+            _draw_person_sprite(f, 90, 56, 114, 92, (20, 30, 230), (20, 30, 230))
+        if idx == 4:
+            # Steps fully into view matching original target.
+            _draw_person_sprite(f, 90, 16, 114, 76, (220, 40, 20), (30, 180, 40))
+        frames.append(f)
+
+    video = _make_textured_video(tmp_path / "provisional.mp4", frames)
+    stub_dets = iter([
+        [Detection((10, 16, 34, 76), 0.9, 1)],
+        [],
+        [],
+        [Detection((90, 56, 114, 92), 0.6, 2)],
+        [Detection((90, 16, 114, 76), 0.9, 2)],
+    ])
+    monkeypatch.setattr(pipeline, "choose_device", lambda requested: "cpu")
+    monkeypatch.setattr(pipeline, "load_model", lambda *args: object())
+    monkeypatch.setattr(pipeline, "track_frame", lambda *args: next(stub_dets))
+
+    result, _ = pipeline.run_tracking(
+        video, "person", tmp_path / "out", track_all=True, reid=True
+    )
+
+    assert list(result.tracks) == ["1"]
+    assert [o.frame_index for o in result.tracks["1"]] == [0, 3, 4]
+    assert all(o.track_id == 1 for o in result.tracks["1"])
+
+
+def test_pipeline_relink_window_scales_with_fps(tmp_path, monkeypatch):
+    captured_windows = []
+    orig_cls = pipeline.FeatureStore
+
+    def spy_store(*args, **kwargs):
+        store = orig_cls(*args, **kwargs)
+        captured_windows.append(store.relink_window_frames)
+        return store
+
+    monkeypatch.setattr(pipeline, "FeatureStore", spy_store)
+    monkeypatch.setattr(pipeline, "choose_device", lambda requested: "cpu")
+    monkeypatch.setattr(pipeline, "load_model", lambda *args: object())
+    monkeypatch.setattr(pipeline, "track_frame", lambda *args: [])
+
+    # make_video writes at 6 FPS; 3.0 s * 6 FPS = 18 frames (rather than hardcoded 90).
+    video = _make_textured_video(tmp_path / "fps6.mp4", [np.zeros((64, 64, 3), dtype=np.uint8)])
+    pipeline.run_tracking(video, "person", tmp_path / "out", track_all=True, reid=True)
+    assert captured_windows == [18]
+
+

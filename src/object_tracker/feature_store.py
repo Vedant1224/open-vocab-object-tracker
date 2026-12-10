@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
@@ -18,7 +18,9 @@ class TrackProfile:
     rolling_feature: np.ndarray
     last_seen_frame: int
     last_bbox: tuple[float, float, float, float]
+    created_frame: int = 0
     hits: int = 1
+    prototypes: list[np.ndarray] = field(default_factory=list)
 
 
 def _l2_normalize(vec: np.ndarray) -> np.ndarray | None:
@@ -133,24 +135,50 @@ class FeatureStore:
         ema_alpha: float = 0.90,
         min_update_conf: float = 0.15,
         max_age_frames: int | None = None,
+        max_prototypes: int = 5,
+        prototype_novelty_thresh: float = 0.80,
+        min_prototype_conf: float = 0.45,
+        relink_window_frames: int = 90,
     ) -> None:
         if not 0.0 < similarity_thresh <= 1.0:
             raise ValueError("similarity_thresh must be in (0, 1]")
         if not 0.0 <= ema_alpha < 1.0:
             raise ValueError("ema_alpha must be in [0, 1)")
+        if relink_window_frames < 0:
+            raise ValueError("relink_window_frames must be non-negative")
         
         self.similarity_thresh = similarity_thresh
         self.ema_alpha = ema_alpha
         self.min_update_conf = min_update_conf
         self.max_age_frames = max_age_frames
+        self.max_prototypes = max_prototypes
+        self.prototype_novelty_thresh = prototype_novelty_thresh
+        self.min_prototype_conf = min_prototype_conf
+        self.relink_window_frames = relink_window_frames
         self._profiles: dict[int, TrackProfile] = {}
         self._id_map: dict[int, int] = {}
+        self._pending_merges: list[tuple[int, int]] = []
 
     def has_profile(self, canonical_id: int) -> bool:
         return canonical_id in self._profiles
 
     def get_profile(self, canonical_id: int) -> TrackProfile | None:
         return self._profiles.get(canonical_id)
+
+    def consume_merges(self) -> list[tuple[int, int]]:
+        """Return and clear `(old_canonical_id, new_canonical_id)` merges from recent resolves."""
+        merges = list(self._pending_merges)
+        self._pending_merges.clear()
+        return merges
+
+    def _profile_similarity(self, feature: np.ndarray, profile: TrackProfile) -> float | None:
+        if feature.shape != profile.rolling_feature.shape:
+            return None
+        best = float(np.dot(profile.rolling_feature, feature))
+        for proto in profile.prototypes:
+            if proto.shape == feature.shape:
+                best = max(best, float(np.dot(proto, feature)))
+        return best
 
     def match_feature(self, feature: np.ndarray | None, canonical_id: int) -> float | None:
         """Return cosine similarity between `feature` and `canonical_id`'s stored rolling vector."""
@@ -159,10 +187,22 @@ class FeatureStore:
             return None
         
         normed = _l2_normalize(feature)
-        if normed is None or normed.shape != profile.rolling_feature.shape:
+        if normed is None:
             return None
         
-        return float(np.dot(profile.rolling_feature, normed))
+        return self._profile_similarity(normed, profile)
+
+    def _maybe_add_prototype(self, profile: TrackProfile, feat: np.ndarray, confidence: float) -> None:
+        if self.max_prototypes <= 0 or confidence < self.min_prototype_conf:
+            return
+        
+        if not profile.prototypes:
+            profile.prototypes.append(feat.copy())
+            return
+        
+        max_sim = max(float(np.dot(p, feat)) for p in profile.prototypes if p.shape == feat.shape)
+        if max_sim < self.prototype_novelty_thresh and len(profile.prototypes) < self.max_prototypes:
+            profile.prototypes.append(feat.copy())
 
     def _update_profile(self, profile: TrackProfile, det: Detection, frame_index: int) -> None:
         profile.last_seen_frame = frame_index
@@ -182,11 +222,76 @@ class FeatureStore:
         blended = _l2_normalize(eff_alpha * profile.rolling_feature + (1.0 - eff_alpha) * feat)
         if blended is not None:
             profile.rolling_feature = blended
+        self._maybe_add_prototype(profile, feat, det.confidence)
 
     def _next_canonical_id(self, preferred: int) -> int:
         if preferred not in self._profiles:
             return preferred
         return max(self._profiles) + 1
+
+    def _is_departed_candidate(
+        self, profile: TrackProfile, active_ids: set[int], frame_index: int
+    ) -> bool:
+        if profile.canonical_id in active_ids or profile.last_seen_frame >= frame_index:
+            return False
+        if self.max_age_frames is not None and frame_index - profile.last_seen_frame > self.max_age_frames:
+            return False
+        return True
+
+    def _merge_provisional_tracks(
+        self, detections: list[Detection], active_canonical_ids: set[int], frame_index: int
+    ) -> None:
+        """Merge young tracks that initially appeared partially into matching older departed tracks."""
+        if self.relink_window_frames <= 0:
+            return
+        
+        for det in detections:
+            if det.track_id is None or det.feature is None or det.confidence < self.min_prototype_conf:
+                continue
+
+            cid = det.track_id
+            profile = self._profiles.get(cid)
+            if profile is None or frame_index - profile.created_frame > self.relink_window_frames:
+                continue
+
+            feat = _l2_normalize(det.feature)
+            if feat is None:
+                continue
+
+            best_sim = self.similarity_thresh
+            best_target: TrackProfile | None = None
+            for candidate in self._profiles.values():
+                if candidate.created_frame >= profile.created_frame:
+                    continue
+                if not self._is_departed_candidate(candidate, active_canonical_ids, frame_index):
+                    continue
+
+                sim = self._profile_similarity(feat, candidate)
+                if sim is not None and sim >= best_sim:
+                    best_sim = sim
+                    best_target = candidate
+
+            if best_target is None:
+                continue
+
+            target_cid = best_target.canonical_id
+            for raw_id, mapped_cid in list(self._id_map.items()):
+                if mapped_cid == cid:
+                    self._id_map[raw_id] = target_cid
+
+            for d in detections:
+                if d.track_id == cid:
+                    d.track_id = target_cid
+
+            best_target.hits += profile.hits
+            for proto in profile.prototypes:
+                self._maybe_add_prototype(best_target, proto, self.min_prototype_conf)
+            
+            self._update_profile(best_target, det, frame_index)
+            del self._profiles[cid]
+            active_canonical_ids.discard(cid)
+            active_canonical_ids.add(target_cid)
+            self._pending_merges.append((cid, target_cid))
 
     def resolve(self, detections: list[Detection], frame_index: int) -> list[Detection]:
         """Resolve raw BoT-SORT IDs to canonical IDs and update rolling appearance profiles."""
@@ -215,10 +320,8 @@ class FeatureStore:
         # 2. Match newly seen raw IDs one-to-one against inactive departed profiles.
         inactive_profiles = [
             profile
-            for cid, profile in self._profiles.items()
-            if cid not in active_canonical_ids
-            and profile.last_seen_frame < frame_index
-            and (self.max_age_frames is None or frame_index - profile.last_seen_frame <= self.max_age_frames)
+            for profile in self._profiles.values()
+            if self._is_departed_candidate(profile, active_canonical_ids, frame_index)
         ]
 
         candidates: list[tuple[float, int, int]] = []
@@ -233,11 +336,8 @@ class FeatureStore:
             featurized_indices.append(idx)
 
             for p_idx, profile in enumerate(inactive_profiles):
-                if normed.shape != profile.rolling_feature.shape:
-                    continue
-
-                sim = float(np.dot(normed, profile.rolling_feature))
-                if sim >= self.similarity_thresh:
+                sim = self._profile_similarity(normed, profile)
+                if sim is not None and sim >= self.similarity_thresh:
                     candidates.append((sim, idx, p_idx))
 
         matched_det_indices: set[int] = set()
@@ -274,13 +374,17 @@ class FeatureStore:
             cid = self._next_canonical_id(raw_id)
             self._id_map[raw_id] = cid
             det.track_id = cid
-            self._profiles[cid] = TrackProfile(
+            new_profile = TrackProfile(
                 canonical_id=cid,
                 rolling_feature=det.feature.copy(),
                 last_seen_frame=frame_index,
                 last_bbox=det.bbox_xyxy,
+                created_frame=frame_index,
                 hits=1,
             )
+            self._maybe_add_prototype(new_profile, det.feature, det.confidence)
+            self._profiles[cid] = new_profile
             active_canonical_ids.add(cid)
 
+        self._merge_provisional_tracks(detections, active_canonical_ids, frame_index)
         return detections

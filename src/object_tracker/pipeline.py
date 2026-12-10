@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 DEFAULT_DETECT_INTERVAL = 3
 DEFAULT_MAX_FPS = 30.0
 DEFAULT_MAX_RES = 720
+DEFAULT_RELINK_WINDOW_SECONDS = 3.0
 
 
 def output_paths(video: Path, query: str, output_dir: Path, track_all: bool = False) -> dict[str, Path]:
@@ -53,6 +54,37 @@ def output_paths(video: Path, query: str, output_dir: Path, track_all: bool = Fa
     }
 
 
+def _apply_track_merges(
+    result: TrackingResult,
+    merges: list[tuple[int, int]],
+) -> None:
+    for old_id, new_id in merges:
+        if result.mode == "all":
+            absorbed = result.tracks.pop(str(old_id), [])
+            if absorbed:
+                for obs in absorbed:
+                    obs.track_id = new_id
+                
+                target_list = result.tracks.setdefault(str(new_id), [])
+                target_list.extend(absorbed)
+                target_list.sort(key=lambda obs: obs.frame_index)
+        else:
+            for obs in result.observations:
+                if obs.track_id == old_id:
+                    obs.track_id = new_id
+            
+            prev_id: int | None = None
+            reassignments = 0
+            for obs in result.observations:
+                if obs.track_id is not None:
+                    if prev_id is not None and obs.track_id != prev_id:
+                        reassignments += 1
+                    
+                    prev_id = obs.track_id
+            
+            result.id_reassignments = reassignments
+
+
 def _detect_and_resolve(
     model,
     frame: np.ndarray,
@@ -60,15 +92,19 @@ def _detect_and_resolve(
     confidence: float,
     feature_store: FeatureStore | None,
     frame_index: int,
-) -> list[Detection]:
-    """Run detection/tracking and re-link returning IDs via the feature store."""
+) -> tuple[list[Detection], list[tuple[int, int]]]:
     detections = track_frame(model, frame, device, confidence)
+    merges: list[tuple[int, int]] = []
+    
     if feature_store is not None:
         for det in detections:
             if det.feature is None:
                 det.feature = extract_appearance_feature(frame, det.bbox_xyxy, det.mask)
+        
         detections = feature_store.resolve(detections, frame_index)
-    return detections
+        merges = feature_store.consume_merges()
+    
+    return detections, merges
 
 
 def run_tracking(video: str | Path, query: str, output_dir: str | Path = "data/output",
@@ -156,7 +192,12 @@ def _run_once(video: Path, query: str, output_dir: Path,
     cum_dy: float = 0.0
     last_seen_annotated: np.ndarray | None = None
     missed_detections = 0
-    feature_store = FeatureStore(similarity_thresh=reid_threshold) if reid else None
+    relink_window_frames = max(1, int(round(DEFAULT_RELINK_WINDOW_SECONDS * output_fps)))
+    feature_store = (
+        FeatureStore(similarity_thresh=reid_threshold, relink_window_frames=relink_window_frames)
+        if reid
+        else None
+    )
 
     raw_frame_idx = 0
     next_sample_frame = 0.0
@@ -186,9 +227,11 @@ def _run_once(video: Path, query: str, output_dir: Path,
             target: Detection | None = None
             annotated = frame
             if track_all:
-                detections = _detect_and_resolve(
+                detections, merges = _detect_and_resolve(
                     model, frame, device, acquire_confidence, feature_store, result.total_frames
                 )
+                if merges:
+                    _apply_track_merges(result, merges)
                 tracked = [d for d in detections if d.track_id is not None and d.confidence >= acquire_confidence]
                 for detection in tracked:
                     observation = ObjectObservation(
@@ -203,9 +246,16 @@ def _run_once(video: Path, query: str, output_dir: Path,
                 confirmed = bool(tracked)
             elif should_detect:
                 detect_conf = min(acquire_confidence, maintain_confidence) if maintain_confidence is not None else acquire_confidence
-                detections = _detect_and_resolve(
+                detections, merges = _detect_and_resolve(
                     model, frame, device, detect_conf, feature_store, result.total_frames
                 )
+                if merges:
+                    _apply_track_merges(result, merges)
+                    for old_id, new_id in merges:
+                        if target_id == old_id:
+                            target_id = new_id
+                        if last_confirmed_id == old_id:
+                            last_confirmed_id = new_id
                 missed_frames = (result.total_frames - result.last_seen_frame - 1
                                  if result.last_seen_frame is not None else 0)
                 locked_profile = (
