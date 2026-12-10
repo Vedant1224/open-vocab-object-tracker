@@ -6,6 +6,18 @@ annotated MP4 and observation JSON from every run are under the ignored
 `data/output/final_report_bench_720/` and `data/output/final_report_bench_480/`
 directories on the machine that ran the study.
 
+These runs used source revision `abcb697`, before the December 9 appearance
+re-identification changes were pulled into the local checkout. They measure
+the model, detection-interval, and resolution choices for that revision and
+do not measure the new re-identification layer. The commands below run against
+the current code unless that earlier revision is checked out.
+
+`reid_smoke.csv` records one full-video run with the merged December 9 code
+and re-identification enabled by default. It completed successfully, but the
+clip has no labeled identity transitions, so this is an integration check,
+not evidence that re-identification improves tracking accuracy. Its runtime
+should not be compared with the earlier single-run timings.
+
 ## Input and environment
 
 - Input: `data/input/upload_3b6b8a7c.mov` (20.6547 s, 1920 x 1080,
@@ -51,6 +63,9 @@ PYTHONPATH=src KMP_DUPLICATE_LIB_OK=TRUE python scripts/benchmark_settings.py \
 
 The environment variable for the OpenMP workaround is specific to the
 temporary environment above; use it only if the same conflict occurs.
+
+For the merged-code smoke run, we used the second command with
+`--max-res 720` and `--output-dir data/output/final_report_smoke_reid`.
 
 ## Reading the CSV
 

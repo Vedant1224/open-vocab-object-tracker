@@ -1,0 +1,2 @@
+model,detect_interval,ensemble,query,total_frames,observed_frames,confirmed_frames,estimated_frames,coverage_percent,mean_confidence,last_seen_frame,last_seen_seconds,longest_missing_run,track_ids,id_reassignments,runtime_seconds,device
+yoloe-26s-seg.pt,3,on,construction worker,620,557,185,372,89.84,0.755,603,20.1,51,1,0,34.48,cpu
