@@ -252,3 +252,32 @@ def test_pipeline_relink_window_scales_with_fps(tmp_path, monkeypatch):
     assert captured_windows == [18]
 
 
+def test_feature_store_lru_prototype_eviction_keeps_recently_matched_view():
+    store = FeatureStore(
+        similarity_thresh=0.75,
+        ema_alpha=0.9,
+        max_prototypes=2,
+        prototype_novelty_thresh=0.80,
+    )
+    view_a = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    view_glitch = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+    view_c = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+
+    # Frame 0 adds view_a; frame 1 adds one-off view_glitch (cache: [view_a, view_glitch]).
+    store.resolve([Detection((0, 0, 20, 20), 0.9, track_id=1, feature=view_a)], frame_index=0)
+    store.resolve([Detection((0, 0, 20, 20), 0.9, track_id=1, feature=view_glitch)], frame_index=1)
+
+    # Frame 2 matches view_a again, promoting it to MRU (cache: [view_glitch, view_a]).
+    store.resolve([Detection((0, 0, 20, 20), 0.9, track_id=1, feature=view_a)], frame_index=2)
+
+    # Frame 3 adds novel view_c; LRU evicts view_glitch instead of view_a.
+    store.resolve([Detection((0, 0, 20, 20), 0.9, track_id=1, feature=view_c)], frame_index=3)
+
+    profile = store.get_profile(1)
+    assert profile is not None
+    assert len(profile.prototypes) == 2
+    assert np.allclose(profile.prototypes[0], view_a)
+    assert np.allclose(profile.prototypes[1], view_c)
+
+
+

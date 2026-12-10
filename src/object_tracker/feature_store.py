@@ -146,6 +146,8 @@ class FeatureStore:
             raise ValueError("ema_alpha must be in [0, 1)")
         if relink_window_frames < 0:
             raise ValueError("relink_window_frames must be non-negative")
+        if max_prototypes < 0:
+            raise ValueError("max_prototypes must be non-negative")
         
         self.similarity_thresh = similarity_thresh
         self.ema_alpha = ema_alpha
@@ -199,10 +201,24 @@ class FeatureStore:
         if not profile.prototypes:
             profile.prototypes.append(feat.copy())
             return
-        
-        max_sim = max(float(np.dot(p, feat)) for p in profile.prototypes if p.shape == feat.shape)
-        if max_sim < self.prototype_novelty_thresh and len(profile.prototypes) < self.max_prototypes:
-            profile.prototypes.append(feat.copy())
+
+        best_idx = -1
+        best_sim = -1.0
+        for idx, proto in enumerate(profile.prototypes):
+            if proto.shape == feat.shape:
+                sim = float(np.dot(proto, feat))
+                if sim > best_sim:
+                    best_sim = sim
+                    best_idx = idx
+
+        if best_sim >= self.prototype_novelty_thresh and best_idx >= 0:
+            if best_idx != len(profile.prototypes) - 1:
+                profile.prototypes.append(profile.prototypes.pop(best_idx))
+            return
+
+        if len(profile.prototypes) >= self.max_prototypes:
+            profile.prototypes.pop(0)
+        profile.prototypes.append(feat.copy())
 
     def _update_profile(self, profile: TrackProfile, det: Detection, frame_index: int) -> None:
         profile.last_seen_frame = frame_index
