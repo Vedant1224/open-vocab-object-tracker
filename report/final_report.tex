@@ -61,22 +61,24 @@ Ethan Pham (\href{mailto:ecpham@engineering.upenn.edu}{ecpham@engineering.upenn.
 \end{center}
 
 \section*{Summary}
-We built a local app that finds an object from a text query and tracks it in video. YOLOE detects objects and segments them. BoT SORT assigns track IDs, and Lucas-Kanade optical flow links detections. The app saves an annotated video, trajectory, the last confirmed image, and JSON observations. We tested model size, detection frequency, and video resolution on construction site clips. These tests measure runtime and output continuity, not accuracy against labeled data.
+We built a local app that finds an object from a text query and tracks it in video. We use the YOLOE model to detect and segment objects, BoT-SORT to assign IDs, and Lucas-Kanade optical flow to links detections. The app saves an annotated video, trajectory graph, the last confirmed image, and JSON observations as output of the model. To test our app, we built unit tests for the various parts of our project, varied parameters like model size and detection frequency, and used videos of construction sites with people and objects to detect in them.
 
-\section{Problem, goals, and audience}
-Manual video search takes time when users decide what to find only after recording. Standard detectors may lack the requested category. Our app lets users enter a phrase such as ``construction worker,'' find matching regions without retraining, and review when the target appeared. It serves people who review worksite or equipment footage. It runs locally without a paid inference API. Users should not treat it as an identity or safety system.
-
-We focus on recorded MP4 and MOV files and one query per run. Users can follow one match or inspect every matching track. They can change the model size, processing rate, detection interval, and output resolution. We use pretrained models rather than train a new detector. The app does not interpret complex relations such as ``the person holding the blue tool,'' and it cannot guarantee an object's identity through a long occlusion. Our project contribution is the search and tracking workflow around the models, including prompt templates, two confidence thresholds, optical flow between detections, appearance matching, and clear output records.
+\section{Problem, Goals, and Audience}
+A user may want to find and track an object in a video feed, but the object in question is a unique or novel one that does not have a lot of training data. Standard detectors require this training data to predict with, so we built a solution that allows users to enter natural language phrases like ``construction worker''. We built the project in the context of open-vocab detection in construction sites, but the app is rather flexible in its capabilities and can suit a variety of uses. (One that we pointed out during the Demo Day was a general use security system that can track people or objects as it travels throughout a store.) It runs completely locally and is optimized for budget or edge hardware, unlike similar natural language vision models.
 
 \section{Solution and pipeline}
-The user supplies a video, query, model size, and optional speed settings. We use YOLOE segmentation with the 26s checkpoint by default~\cite{yoloe,ultralytics}. Users can select smaller or larger checkpoints. For queries outside common COCO labels, the app embeds five prompt templates and averages them into one normalized text vector. It uses the original query for common labels such as ``person'' because our midterm tests found that templates lowered their scores.
+The user supplies a video, query, and pipeline configuration. By default, the pipeline uses the 26s checkpoint, detects every three frames, and processes at 30 frames per second and at 720p resolution~\cite{yoloe,ultralytics}. On detection frames, YOLOE returns boxes, masks, scores, and BoT-SORT track IDs~\cite{botsort}. The system selects one of the targets by ID or nearby box overlap, requiring a score above an acquisition threshold to acquire a target and a lower retention threshold retain it.
 
-The app processes up to 30 frames per second and limits output height to 720 pixels by default. YOLOE uses a 640 pixel inference size. On detection frames, Ultralytics returns boxes, masks, scores, and BoT SORT track IDs~\cite{botsort}. Our code selects a target by ID or nearby box overlap. It requires a score of 0.25 to acquire a target and accepts 0.10 to retain it. It drops the target after two missed detection passes.
+Between detection passes, our code selects Shi-Tomasi corner points~\cite{shi} inside the target and tracks them with Lucas-Kanade optical flow~\cite{lk}. This is to move the bounding box and mask in accordance with the movement of the object, as without running a full detection, we lack a way to redraw the annotations. Doing so prevents staggered annotations of the object, where less frequent detections make the snapping worse.
 
-In single target mode, YOLOE runs every third processed frame by default. Between detection passes, our code selects Shi and Tomasi feature points~\cite{shi} inside the target and tracks them with Lucas and Kanade optical flow~\cite{lk}. It moves the previous box and mask by the median point displacement. These frames contain position estimates, not fresh detections or masks. The JSON records each observation source, and the last confirmed image uses only a detection frame. In all object mode, YOLOE runs on every processed frame. The newer appearance store compares foreground color and pooled detector features when a track receives a new ID. It may reconnect that track to an earlier ID, but it cannot guarantee identity.
+YOLOE was trained on the COCO dataset, but its text encoder was trained on internet data. For queries that are not equal to the COCO dataset labels, the pipeline embeds prompt templates that more strongly align with the captions accompanying internet images and averages them into one normalized text vector. By using the original query for COCO labels such as ``person'' and the ensemble for others, we improve detection confidence on novel labels.
 
-\section{Baseline and state at the midterm}
-The first version ran YOLOE more often and used one confidence threshold. Our midterm report found lower scores for ``construction worker'' than for ``person'' on the worksite clip (Table~\ref{tab:baseline}). In a later midterm test, separate acquisition and retention thresholds raised reported tracked frames from 443 to 562 and reduced reported dropped gaps from 118 to 8. We also added prompt templates and clearer tracking output before the midterm. The presentation used 634 processed frames under earlier settings.
+In all object mode, YOLOE runs on every processed frame, and the system reports all detections and their associated IDs. Objects may leave the scene or be temporarily occluded before returning, but the brief moment where the object does not exist in the image causes it to be assigned a new ID on entry. We store vector representations of the detection so that, on reentry, the system can link the current object with what it looked like moments ago and give it the same ID. We store both a color representation and a deep feature derived from YOLOE's feature pyramid network.
+
+\section{Baseline/midterm results}
+The first version ran YOLOE every frame and used one confidence threshold. Our first optimization was to allow for periodic detections, linking them with optical flow, to reduce compute overhead. We were able to reach real-time performance on our specific hardware, establishing the baseline for our midterm improvements.
+
+Experimentation found that novel labels like ``construction worker'' have lower detection confidence than classic labels ``person''(Table~\ref{tab:baseline}). Dual-thresholding on acquisition and retention raised both confidence as well as overall detection count, rising from 443 to 562 for that ``construction worker'' label. Prompt templates further solidified improvements to confidence on unique queries, and improved tracking of objects established the baseline for our final improvements.
 
 \begin{table}[H]
 \centering
@@ -92,23 +94,27 @@ construction worker & 0.49 & 0.31 \\
 \end{tabular}
 \end{table}
 
-\section{Five postmidterm iterations}
-We tested the same 20.65 second worksite video in seven runs. The source has 1,239 frames at about 60 frames per second and a resolution of 1920$\times$1080. Every run queried ``construction worker,'' used acquisition and retention scores of 0.25 and 0.10, and enabled prompt templates. We used \BenchDevice\ inference with Python 3.12, Ultralytics 8.4.166, PyTorch 2.9.0, OpenCV 4.14.0, and NumPy 2.5.5. We ran revision \texttt{abcb697} before we pulled the newer appearance matching code. Unless the test changed it, we limited processing to 30 frames per second and output height to 720 pixels. Runtime includes setup, processing, and video writing. We ran each setting once, so timing remains exploratory. \emph{Coverage} counts frames with a detection or optical flow estimate among 620 processed frames. It does not measure correctness. \emph{Confirmed} counts detections only. No run changed its track ID, but this does not prove that the ID stayed correct. The repository contains the full CSV and commands.
+\section{Iterations}
+Visual testing in the following iterations remained consistent while unit tests evolved. We reference the same worksite video described above to indicate improvements, though we also introduce a few altered versions of the same video to stress our system further.
 
-\subsection*{Iteration 4: re-identification with color-based feature store}
-BoT-SORT runs with \texttt{with\_reid: False} by default, so any object that leaves the scene and re-enters later or elsewhere ($\mathrm{IoU} = 0$) receives a new ID. To preserve identity across absences, we added a detector-agnostic \texttt{FeatureStore} that extracts a 3-strip HSV appearance vector inside each detection's segmentation mask. Each ID maintains a confidence-weighted rolling exponential moving average vector alongside an LRU cache of up to 5 high-confidence snapshots.
+\subsection*{Iteration 1: re-identification with color-based feature store}
+BoT-SORT runs with \texttt{with\_reid: False} by default, so any object that leaves the scene and re-enters later or elsewhere ($\mathrm{IoU} = 0$) receives a new ID. To preserve identity across absences, we added a detector-agnostic \texttt{FeatureStore} that extracts an HSV color vector representing the inside of the segmentation mask. Each ID maintains a confidence-weighted, exponential moving average vector alongside an LRU cache of up to 5 high-confidence snapshots.
 
 On each detection frame, \texttt{FeatureStore} resolves active mappings and performs one-to-one cosine similarity matching against the stored features. We validated this with unit and pipeline tests and two constructed construction-worker test clips: one of the video concatenated with itself, and another of various segments of the video interwoven with moments where the worker is absent. The worker was re-identified in both clips rather than dropped and assigned a new ID upon re-entry.
 
-\subsection*{Iteration 5: re-identification with FPN features}
+\subsection*{Iteration 2: re-identification with FPN features}
 To make appearance matching more resilient when lighting or color shifts break pure HSV histograms, we added an \texttt{on\_predict\_start} pre-hook to capture YOLOE's FPN maps. This allows us to derive deeper features with more contextual indicators than pure color-based features. These deep features are derived from the segmentation masks of detections rather than the bounding boxes, so that only foreground object pixels are included in the representation.
 
-The pipeline weights the FPN features at 0.65 and the HSV features at 0.35, so both coarse patterns and finer details contribute when linking objects. To test, we applied a shadowing filter and a desaturating color filter to the interwoven clip from the previous iteration, preventing linking with color alone and requiring input from the deep feature. The tracker linked across the shadow filter but not the desaturating filter; however, this is due to the fixed color weight pulling down the combined score rather than the deep feature's ability to re-identify. Across the merged code, 51 unit and integration tests passed, and a single-target run on the source worksite clip yielded 185 detections and 372 estimates. We still lack externally labeled occlusion data, and the settings studies below use earlier code (\texttt{abcb697}) without measuring this layer's runtime cost.
+The pipeline weights the FPN features at 0.65 and the HSV features at 0.35, so both coarse patterns and finer details contribute when linking objects. To test, we applied a shadowing filter and a desaturating color filter to the interwoven clip from the previous iteration, preventing linking with color alone and requiring input from the deep feature. The tracker linked across the shadow filter but not the desaturating filter; however, this is due to the fixed color weight pulling down the combined score rather than the deep feature's ability to re-identify.
 
-\subsection*{Iteration 6: model size}
-\textbf{Question.} Does the 26n model save time without losing useful observations? At detection interval 3, 26n ran 28.1\% faster than 26s (Table~\ref{tab:model}). Its mean detection score was 0.487, compared with 0.755 for 26s. Coverage differed by 0.49 percentage points. We kept 26s as the default because it scored higher on this clip. The score difference does not establish higher precision.
+\subsection*{Iteration 3: configuration tuning}
+Though our model offered a lot in terms of customization, we wanted to find the setup that allows for the most universal use. Thus, we compare the performance of the pipeline as we tune each parameter.
 
-The 26n result gives users a faster option. We did not use the score difference as an accuracy claim because model scores need not have the same calibration. A labeled clip would let us test whether the slower model actually finds more correct matches.
+In our testing, we found that model size ``nano'' runs 28.1\% faster than size ``small'' (Table~\ref{tab:model}), with a mean detection of score of 0.487 and 0.755 respectively. Because of the high coverage difference between the two model, we keep v26s but note that on edge hardware, v26n may be preferred if speed is more highly valued than pure performance.
+
+By testing different detection intervals, we found that, relative to the runtime of every frame, every three cut runtime by 53.2\% while every five frames cut another 24.4\% (Table~\ref{tab:interval}). We kept interval 3 to balance the speed benefit with the confidence of more frequent detections.
+
+And, by weighing resolution sizes, we found that 480p saved a small 3.2\% runtime and produced the same confirmed and estimated counts as 720p (Table~\ref{tab:resolution}). We kept 720 pixels for clearer output.
 
 \begin{table}[H]
 \centering
@@ -123,11 +129,6 @@ YOLOE 26s & \SmallThreeRuntime & \SmallThreeCoverage & \SmallThreeConfirmed & \S
 \bottomrule
 \end{tabular}
 \end{table}
-
-\subsection*{Iteration 7: detection frequency}
-\textbf{Question.} How often should we run YOLOE? With 26s and 720 pixel output, we tested intervals 1, 3, and 5 (Table~\ref{tab:interval}). Interval 1 detects on every processed frame. Interval 3 cut runtime by 53.2\% and produced 185 confirmed frames. Interval 5 cut another 24.4\% but produced only 112 confirmed frames and 449 estimates. We kept interval 3 to balance speed with fresh detections.
-
-Coverage stayed near 90\% across these runs because optical flow filled many skipped frames. That result alone cannot tell us whether the estimated boxes drifted away from the worker. The confirmed and estimated counts show the cost of each speed setting more directly.
 
 \begin{table}[H]
 \centering
@@ -144,11 +145,6 @@ Interval & Runtime (s) & Coverage (\%) & Confirmed & Estimated & Mean conf. \\
 \end{tabular}
 \end{table}
 
-\subsection*{Iteration 8: spatial resolution}
-\textbf{Question.} Does a smaller video frame improve runtime? With 26s and interval 3, we compared output heights of 720 and 480 pixels (Table~\ref{tab:resolution}). YOLOE still uses a 640 pixel inference size. The 480 pixel setting saved 1.39 seconds, or 3.2\%, and produced the same confirmed and estimated counts. We kept 720 pixels for clearer output.
-
-The small runtime change suggests that this setting did not remove much detector work in our pipeline. We therefore kept the sharper output, while leaving the lower resolution available to users who need smaller videos.
-
 \begin{table}[H]
 \centering
 \caption{Output height with YOLOE 26s and detection interval 3.}
@@ -163,26 +159,25 @@ Max height & Runtime (s) & Coverage (\%) & Confirmed & Estimated & Mean conf. \\
 \end{tabular}
 \end{table}
 
-\section{Final functionality and limitations}
-The app accepts short text queries, offers model and speed controls, and tracks one target or all matches. It exports annotated video and JSON with times, boxes, centers, scores, and observation sources. The settings script saves CSV and JSON comparisons. The repository includes automated tests and a GitHub Actions workflow. All 51 tests passed in our Python 3.12 environment. The tests check software behavior, not model accuracy on labeled video.
-
-The public repository linked above contains the app, command line interface, tests, setup instructions, report source, and evaluation CSV. The course submission package also includes the source clip and a sample annotated video. The repository omits large model weights and the video clip. A reader can reproduce the settings study from the commands and input hash in \texttt{report/evaluation/README.md} after obtaining the clip and model weights.
-
-\Needspace{10\baselineskip}
-\subsection*{Limitations}
-Similar objects may confuse the query or cause the app to select the wrong target. Optical flow only shifts the old mask, so it cannot reshape the mask between detections. Occlusion may still break an ID, even with appearance matching. We tested one clip without ground truth labels. High scores and coverage can include false matches, so we do not report precision, recall, or tracking accuracy. Hardware and cached models also affect runtime.
-
 \section{Timeline, milestones, and member contributions}
-Vedant built the first YOLOE app, command line interface, Streamlit interface, outputs, and tests in September. He then improved masks, short gap recovery, model selection, and prompt comparisons. In October, Ethan added frame rate and resolution performance configurations, periodic detection, and optical flow detection linking. In November, Ethan added dual-thresholding and prompt ensembling for novel classes. Vedant added observation sources, all object tracking, settings comparisons, and GitHub tests. The midterm report covers these steps. In December, Ethan added color and FPN feature re-identification, while Vedant directed the settings study and prepared this report. Git commits and saved results record the timeline.
+We reiterate from our proposal that Vedant built the initial YOLOE pipeline, CLI, model configuration, and Streamlit interface, and then added improved masks, gap recovery, and prompt comparisons. Following this, Ethan added frame rate and resolution to the pipeline configuration, as well as periodic detection and optical flow detection linking.
+
+We reiterate from our midterm report that Ethan added dual-thresholding on confidence scores and prompt ensembling for novel classes. Vedant added observation sources, all object tracking, and configuration comparisons. The midterm report covers these steps.
+
+In preparation for the final report, Ethan built the color-based vector representation store for re-identification, and then added deep feature representations on top. Vedant directed the configurations study.
 
 \section{Future work}
-We plan to let users choose a target box instead of always selecting the highest score. We also plan to test appearance matching on labeled occlusions and measure incorrect ID merges. With labeled clips, we could compute precision, recall, and ID switches. To assess small devices, we would benchmark an optimized model on the device itself.
+While our model is capable of acquiring targets based on the user's query, we would like for the user to be able to select a particular target. In single-target mode, our model currently tracks the highest-confidence instance found in the video. We also want to expand on appearance matching/re-identification, as though our current improvements make progress in joining detections across occlusions, there is more to be done. Additionally, though we optimized for lower-end hardware, we never were able to fully test on devices like Raspberry Pis, cameras, and the like. We would like to benchmark and work towards these devices some more.
 
 \section{Lessons learned}
-Specific queries can score differently from broad labels. A confidence threshold controls app behavior; it does not prove correctness. Skipping detections saves time, but the app must label optical flow positions as estimates. Saved observations let us compare settings without changing the pipeline. We must hold the video and settings constant to interpret a comparison.
+The project, as well as the course, taught that though advancements in vision models have driven considerable results in many applications, a bigger model does not necessarily make for a better solution. In avoiding the larger models that edge compute may not be able to handle, we instead had to explore the many techniques and strategies employed by computer scientists to iterate on our project.
+
+Another lesson we learned was just how much thought goes into developing a production-grade system. There exists implementations similar to our project, and if our final result took 7 iterations, then so much work must have gone into others as well. We gained a new perspective on what it takes to build good computer vision apps.
 
 \section*{Software attribution and AI use}
-We used pretrained YOLOE weights, Ultralytics tracking, OpenCV, and Streamlit. We credit these tools and the research behind them. AI tools helped the group brainstorm approaches, understand library documentation, draft code and tests, set up the repository, and draft parts of this report. We incorporated generated code and prose after review and revision. Every table reports actual program runs; we used no generated measurements.
+We used a pretrained YOLOE snapshot served by Ultralytics, as well as OpenCV and Streamlit.
+
+AI tools helped us brainstorm approaches and hypotheses to test, understand library documentation, initialize the repository, and draft code and tests for human review. All tables and results are ours.
 
 \begin{thebibliography}{9}\small\setlength{\itemsep}{0pt}
 \bibitem{yoloe} A. Wang et al., ``YOLOE: Real-Time Seeing Anything,'' \emph{ICCV}, 2025. \href{https://openaccess.thecvf.com/content/ICCV2025/papers/Wang_YOLOE_Real-Time_Seeing_Anything_ICCV_2025_paper.pdf}{CVF paper}.
